@@ -650,6 +650,43 @@ void CQPasteWnd::SetSearchImages()
 	//}
 }
 
+void CQPasteWnd::UpdateWindowCorners()
+{
+	if (IsIconic())
+		return;
+
+	// A window region includes the custom caption, regardless of its position.
+	CRect window;
+	GetWindowRect(window);
+	if (window.IsRectEmpty())
+		return;
+
+	const int requested = m_DittoWindow.m_dpi.Scale(CGetSetOptions::m_quickPasteCornerRadius);
+	const int radius = min(requested, min(window.Width(), window.Height()) / 2);
+	if (radius == m_cornerRegionRadius && (radius == 0 || window.Size() == m_cornerRegionSize))
+		return;
+
+	// GDI excludes the last row and column and expects ellipse diameters.
+	CRgn corners;
+	if (radius > 0 && !corners.CreateRoundRectRgn(0, 0, window.Width() + 1, window.Height() + 1,
+		2 * radius, 2 * radius))
+		return;
+
+	// SetWindowRgn sends window-position notifications synchronously. Cache first
+	// so a nested resize cannot reapply the same region. A null region restores square corners.
+	m_cornerRegionSize = window.Size();
+	m_cornerRegionRadius = radius;
+	if (SetWindowRgn((HRGN)corners.GetSafeHandle(), IsWindowVisible()))
+	{
+		if (radius > 0)
+			corners.Detach(); // Windows now owns the region.
+	}
+	else
+	{
+		m_cornerRegionRadius = -1;
+	}
+}
+
 void CQPasteWnd::OnSize(UINT nType, int cx, int cy)
 {
 	CWndEx::OnSize(nType, cx, cy);
@@ -661,6 +698,7 @@ void CQPasteWnd::OnSize(UINT nType, int cx, int cy)
 
 	m_popupMsg.Hide();
 
+	UpdateWindowCorners();
 	MoveControls();
 }
 
@@ -998,6 +1036,7 @@ BOOL CQPasteWnd::ShowQPasteWindow(BOOL bFillList)
 	m_bHideWnd = true;
 
 	SetCurrentTransparency();
+	UpdateWindowCorners();
 
 	m_lstHeader.SetNumberOfLinesPerRow(CGetSetOptions::GetLinesPerRow(), false);
 	m_lstHeader.SetShowTextForFirstTenHotKeys(CGetSetOptions::GetShowTextForFirstTenHotKeys());
@@ -2226,8 +2265,6 @@ void CQPasteWnd::UpdateFont()
 	m_noSearchResultsStatic.SetBkColor(CGetSetOptions::m_Theme.MainWindowBG());
 	m_noSearchResultsStatic.SetTextColor(CGetSetOptions::m_Theme.ListBoxEvenRowsText());
 	m_noSearchResultsStatic.SetFont(&m_SearchFont);
-
-	m_lstHeader.CreateSmallFont();
 }
 
 void CQPasteWnd::OnMenuFirsttenhotkeysUsectrlnum()
@@ -5586,6 +5623,8 @@ LRESULT CQPasteWnd::OnPostOptions(WPARAM wParam, LPARAM lParam)
 	m_lstHeader.SetNumberOfLinesPerRow(CGetSetOptions::GetLinesPerRow(), true);
 
 	SetCurrentTransparency();
+	UpdateWindowCorners();
+	m_lstHeader.Invalidate(FALSE);
 
 	if (CGetSetOptions::m_tooltipTimeout > 0 ||
 		CGetSetOptions::m_tooltipTimeout == -1)
@@ -7580,6 +7619,7 @@ LRESULT CQPasteWnd::OnDpiChanged(WPARAM wParam, LPARAM lParam)
 	}
 
 	SetWindowPos(NULL, r.left, r.top, r.Width(), r.Height(), SWP_NOZORDER | SWP_NOACTIVATE);
+	UpdateWindowCorners();
 
 	log(StrF(_T("CQPasteWnd::OnDpiChanged dpi: %d width: %d, height: %d"), dpi, r.Width(), r.Height()));
 

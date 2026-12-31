@@ -163,6 +163,7 @@ END_MESSAGE_MAP()
 #define SETTING_HIDE_TASKBAR_ICON_ON_CLOSE 109
 #define SETTING_USE_MODERN_SCROLLBAR 110
 #define SETTING_ENFORCE_CLIPBOARD_IGNORE_FORMATS 111
+#define SETTING_QUICK_PASTE_CORNER_RADIUS 112
 
 BOOL CAdvGeneral::OnInitDialog()
 {
@@ -193,6 +194,18 @@ BOOL CAdvGeneral::OnInitDialog()
 	m_propertyGrid.GetHeaderCtrl().SetItem(0, &hdItem);
 
 	m_propertyGrid.SetFont(this->GetFont());	
+
+	auto cornerRadius = new CMFCPropertyGridProperty(
+		theApp.m_Language.GetString(_T("QuickPasteCornerRadius"), _T("Quick Paste corner radius (0-24 logical pixels, 0 = square)")),
+		(long)CGetSetOptions::GetQuickPasteCornerRadius(), _T(""), SETTING_QUICK_PASTE_CORNER_RADIUS);
+	cornerRadius->EnableSpinControl(TRUE, 0, CGetSetOptions::MaxQuickPasteCornerRadius);
+	pGroupTest->AddSubItem(cornerRadius);
+
+	auto hotKeyFontSize = new CMFCPropertyGridProperty(
+		theApp.m_Language.GetString(_T("FirstTenHotKeysFontSize"), _T("First ten hot keys font size (5-24 pt)")),
+		(long)CGetSetOptions::GetFirstTenHotKeysFontSize(), _T(""), SETTING_FIRST_TEN_HOTKEYS_FONT_SIZE);
+	hotKeyFontSize->EnableSpinControl(TRUE, CGetSetOptions::MinHotKeyFontSize, CGetSetOptions::MaxHotKeyFontSize);
+	pGroupTest->AddSubItem(hotKeyFontSize);
 
 	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("Activate window delay (100ms default)"), (long)CGetSetOptions::SendKeysDelay(), _T(""), SETTING_ACTIVATE_WINDOW_DELAY));
 
@@ -246,7 +259,6 @@ BOOL CAdvGeneral::OnInitDialog()
 	AddTrueFalse(pGroupTest, _T("Find as you type"), CGetSetOptions::GetFindAsYouType(), SETTING_FIND_AS_TYPE);
 
 	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("First ten hot keys start index"), (long)CGetSetOptions::GetFirstTenHotKeysStart(), _T(""), SETTING_FIRST_TEN_HOTKEYS_START));
-	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("First ten hot keys font size"), (long)CGetSetOptions::GetFirstTenHotKeysFontSize(), _T(""), SETTING_FIRST_TEN_HOTKEYS_FONT_SIZE));
 
 	AddTrueFalse(pGroupTest, _T("Hide Ditto on hot key if Ditto is visible"), CGetSetOptions::GetHideDittoOnHotKeyIfAlreadyShown(), SETTING_HIDE_ON_HOTKEY_IF_VISIBLE);
 
@@ -786,6 +798,12 @@ void CAdvGeneral::OnBnClickedOk()
 				if (pNewValue->lVal != pOrigValue->lVal)
 				{
 					CGetSetOptions::SetFirstTenHotKeysStart(pNewValue->lVal);
+				}
+				break;
+			case SETTING_QUICK_PASTE_CORNER_RADIUS:
+				if (pNewValue->lVal != pOrigValue->lVal)
+				{
+					CGetSetOptions::SetQuickPasteCornerRadius(pNewValue->lVal);
 				}
 				break;
 			case SETTING_FIRST_TEN_HOTKEYS_FONT_SIZE:

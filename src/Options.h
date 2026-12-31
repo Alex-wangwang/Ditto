@@ -643,9 +643,18 @@ public:
 	static int GetFirstTenHotKeysStart();
 	static void SetFirstTenHotKeysStart(int val);
 
+	static constexpr int MinHotKeyFontSize = 5;
+	static constexpr int MaxHotKeyFontSize = 24;
+	static constexpr int DefaultHotKeyFontSize = 10;
 	static int m_firstTenHotKeysFontSize;
 	static int GetFirstTenHotKeysFontSize();
 	static void SetFirstTenHotKeysFontSize(int val);
+
+	static constexpr int MaxQuickPasteCornerRadius = 24;
+	static constexpr int DefaultQuickPasteCornerRadius = 12;
+	static int m_quickPasteCornerRadius;
+	static int GetQuickPasteCornerRadius();
+	static void SetQuickPasteCornerRadius(int val);
 
 	static BOOL GetAddCFHDROP_OnDrag();
 	static void SetAddCFHDROP_OnDrag(BOOL val);

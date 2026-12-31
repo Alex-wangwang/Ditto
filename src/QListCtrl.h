@@ -124,7 +124,7 @@ public:
 	CClipFormatQListCtrl* GetItem_CF_RTF_ClipFormat(int nItem);
 	void GetToolTipText(int nItem, CString &csText);
 
-	void SetShowTextForFirstTenHotKeys(BOOL bVal)	{ m_bShowTextForFirstTenHotKeys = bVal;	}
+	void SetShowTextForFirstTenHotKeys(BOOL show);
 	void SetShowIfClipWasPasted(BOOL val) { m_showIfClipWasPasted = val; }
 
 	void DestroyAndCreateAccelerator(BOOL bCreate, CppSQLite3DB &db);
@@ -158,8 +158,6 @@ public:
 
 	void SetDpiInfo(CDPI *dpi);
 
-	void CreateSmallFont();
-
 	void OnDpiChanged();
 	
 	void LoadCopyOrCutToClipboard();
@@ -177,7 +175,9 @@ protected:
 	void DrawCheckerboard(CDC* pDC, CRect rect);
 	WCHAR *m_pwchTip;
 	TCHAR *m_pchTip;
-	HFONT m_SmallFont;
+	void UpdateHotKeyFont();
+	CFont m_hotKeyFont;
+	CSize m_hotKeyDigitSize{ 0, 0 };
 	CAccels	m_Accels;
 	CMapIDtoCF m_RTFData;
 	CToolTipEx *m_pToolTip;

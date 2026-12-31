@@ -204,7 +204,6 @@ CQListCtrl::CQListCtrl()
 	m_pwchTip = NULL;
 	m_linesPerRow = 1;
 	m_windowDpi = NULL;
-	m_SmallFont = NULL;
 	m_pToolTip = NULL;
 	m_pFormatter = NULL;
 	m_allSelected = false;
@@ -222,9 +221,6 @@ CQListCtrl::~CQListCtrl()
 
 	if (m_pwchTip != NULL)
 		delete m_pwchTip;
-
-	if (m_SmallFont)
-		::DeleteObject(m_SmallFont);
 
 	m_Font.DeleteObject();
 
@@ -393,6 +389,15 @@ BOOL CQListCtrl::SetFormattedText(int nRow, int nCol, LPCTSTR lpszFormat, ...)
 	return SetText(nRow, nCol, csText);
 }
 
+void CQListCtrl::SetShowTextForFirstTenHotKeys(BOOL show)
+{
+	if (m_bShowTextForFirstTenHotKeys != show)
+	{
+		m_bShowTextForFirstTenHotKeys = show;
+		SetNumberOfLinesPerRow(m_linesPerRow, true);
+	}
+}
+
 void CQListCtrl::SetNumberOfLinesPerRow(int nLines, bool force)
 {
 	if (m_linesPerRow != nLines ||
@@ -420,7 +425,9 @@ void CQListCtrl::MeasureItem(LPMEASUREITEMSTRUCT lpMeasureItemStruct)
 	GetTextMetrics(hDC, &tm);
 	if (m_windowDpi != NULL)
 	{
-		lpMeasureItemStruct->itemHeight = ((tm.tmHeight + tm.tmExternalLeading) * m_linesPerRow) + m_windowDpi->Scale(ROW_BOTTOM_BORDER);
+		const int textHeight = (tm.tmHeight + tm.tmExternalLeading) * m_linesPerRow;
+		const int digitHeight = m_bShowTextForFirstTenHotKeys ? m_hotKeyDigitSize.cy : 0;
+		lpMeasureItemStruct->itemHeight = max(textHeight, digitHeight) + m_windowDpi->Scale(ROW_BOTTOM_BORDER);
 		m_rowHeight = lpMeasureItemStruct->itemHeight;
 	}
 	SelectObject(hDC, hFontOld);
@@ -527,14 +534,24 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
 			pDC->FillSolidRect(pastedRect, CGetSetOptions::m_Theme.ClipPastedColor());
 		}
 
-		// set firstTenNum to the first ten number (1-10) corresponding to
-		//  the current nItem.
-		// -1 means that nItem is not in the FirstTen block.
-		int firstTenNum = GetFirstTenNum(nItem);
+		const int firstTenNum = GetFirstTenNum(nItem);
 
 		if (m_bShowTextForFirstTenHotKeys && firstTenNum >= 0)
 		{
-			rcText.left += m_windowDpi->Scale(12);
+			// Keep one column width for 0-9, including rows without a pasted marker.
+			CRect numberRect(rcItem);
+			if (m_showIfClipWasPasted)
+				numberRect.left += 1 + m_windowDpi->Scale(2);
+			numberRect.right = numberRect.left + m_hotKeyDigitSize.cx + m_windowDpi->Scale(8);
+
+			// Use the row's text color, including the theme's selection colors.
+			CFont* oldFont = pDC->SelectObject(m_hotKeyFont.GetSafeHandle() ? &m_hotKeyFont : &m_Font);
+			TCHAR digit = static_cast<TCHAR>(_T('0') + firstTenNum);
+			pDC->DrawText(&digit, 1, numberRect, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+			pDC->SelectObject(oldFont);
+
+			pDC->FillSolidRect(numberRect.right, rcItem.top, 1, rcItem.Height(), CGetSetOptions::m_Theme.ListSmallQuickPasteIndexColor());
+			rcText.left = numberRect.right + 1 + m_windowDpi->Scale(ROW_LEFT_BORDER);
 		}
 		else
 		{
@@ -606,45 +623,6 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
 		// Draw a focus rect around the item if necessary.
 		//if(bListHasFocus && (rItem.state & LVIS_FOCUSED))
 		//	pDC->DrawFocusRect(rcItem);
-
-		if (m_bShowTextForFirstTenHotKeys && firstTenNum >= 0)
-		{
-			CString cs;
-			if (firstTenNum == 10)
-				cs = "0";
-			else
-				cs.Format(_T("%d"), firstTenNum);
-
-			CRect crClient;
-
-			GetWindowRect(crClient);
-			ScreenToClient(crClient);
-
-			CRect crHotKey = rcItem;
-
-			int extraFromClipWasPaste = 0;
-			if (m_showIfClipWasPasted)
-				extraFromClipWasPaste = 3;
-
-			crHotKey.right = crHotKey.left + m_windowDpi->Scale(11);
-			crHotKey.left += m_windowDpi->Scale(1 + extraFromClipWasPaste);
-			crHotKey.top += m_windowDpi->Scale(1 + extraFromClipWasPaste);
-
-			HFONT hOldFont = (HFONT)pDC->SelectObject(m_SmallFont);
-			COLORREF localOldTextColor = pDC->SetTextColor(CGetSetOptions::m_Theme.ListSmallQuickPasteIndexColor());
-
-			CPen pen(PS_SOLID, 0, CGetSetOptions::m_Theme.ListSmallQuickPasteIndexColor());
-			CPen* pOldPen = pDC->SelectObject(&pen);
-
-			pDC->DrawText(cs, crHotKey, DT_BOTTOM);
-
-			pDC->MoveTo(CPoint(rcItem.left + m_windowDpi->Scale(8 + extraFromClipWasPaste), rcItem.top));
-			pDC->LineTo(CPoint(rcItem.left + m_windowDpi->Scale(8 + extraFromClipWasPaste), rcItem.bottom));
-
-			pDC->SelectObject(hOldFont);
-			pDC->SetTextColor(localOldTextColor);
-			pDC->SelectObject(pOldPen);
-		}
 
 		// restore the previous values
 		if (OldColor > -1)
@@ -2055,6 +2033,7 @@ void CQListCtrl::SetLogFont(LOGFONT& font)
 	font.lfWeight = 600;
 	m_boldFont.CreateFontIndirect(&font);
 
+	UpdateHotKeyFont();
 	SetFont(&m_Font);
 }
 
@@ -2284,32 +2263,26 @@ void CQListCtrl::SetDpiInfo(CDPI* dpi)
 
 	m_stickyImage.Reset();
 	m_stickyImage.LoadStdImageDPI(m_windowDpi->GetDPI(), IDB_STICKY_16_16, IDB_STICKY_20_20, IDB_STICKY_24_24, IDB_STICKY_24_24, IDB_STICKY_32_32, _T("PNG"));
-
-	DeleteObject(m_SmallFont);
-
-	CreateSmallFont();
 }
 
-void CQListCtrl::CreateSmallFont()
+void CQListCtrl::UpdateHotKeyFont()
 {
-	LOGFONT lf;
+	const int height = -MulDiv(CGetSetOptions::m_firstTenHotKeysFontSize, m_windowDpi->GetDPI(), 72);
+	m_hotKeyFont.DeleteObject();
+	m_hotKeyFont.CreateFont(height, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+		OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, _T("Segoe UI"));
 
-	lf.lfHeight = -MulDiv(CGetSetOptions::GetFirstTenHotKeysFontSize(), m_windowDpi->GetDPI(), 72);
-	lf.lfWidth = 0;
-	lf.lfEscapement = 0;
-	lf.lfOrientation = 0;
-	lf.lfWeight = FW_LIGHT;
-	lf.lfItalic = FALSE;
-	lf.lfUnderline = FALSE;
-	lf.lfStrikeOut = FALSE;
-	lf.lfCharSet = ANSI_CHARSET;
-	lf.lfOutPrecision = OUT_STRING_PRECIS;
-	lf.lfClipPrecision = CLIP_STROKE_PRECIS;
-	lf.lfQuality = DEFAULT_QUALITY;
-	lf.lfPitchAndFamily = VARIABLE_PITCH | FF_DONTCARE;
-	lstrcpy(lf.lfFaceName, _T("Small Font"));
-
-	m_SmallFont = ::CreateFontIndirect(&lf);
+	// Measure once per font or DPI change, never in the item paint loop.
+	CClientDC dc(this);
+	CFont* oldFont = dc.SelectObject(m_hotKeyFont.GetSafeHandle() ? &m_hotKeyFont : &m_Font);
+	m_hotKeyDigitSize = CSize(0, 0);
+	for (TCHAR digit = _T('0'); digit <= _T('9'); ++digit)
+	{
+		const CSize size = dc.GetTextExtent(&digit, 1);
+		m_hotKeyDigitSize.cx = max(m_hotKeyDigitSize.cx, size.cx);
+		m_hotKeyDigitSize.cy = max(m_hotKeyDigitSize.cy, size.cy);
+	}
+	dc.SelectObject(oldFont);
 }
 
 void CQListCtrl::OnMouseHWheel(UINT nFlags, short zDelta, CPoint pt)

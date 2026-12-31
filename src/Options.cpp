@@ -8,6 +8,7 @@
 #include "CP_Main.h"
 #include "ActionEnums.h"
 #include "..\Shared\Tokenizer.h"
+#include <algorithm>
 #include <set>
 #include <Wincrypt.h>
 
@@ -82,7 +83,8 @@ long CGetSetOptions::m_tooltipTimeout;
 BOOL CGetSetOptions::m_cleanRTFBeforeDrawing = TRUE;
 int CGetSetOptions::m_doubleKeyStrokeTimeout = 350;
 int CGetSetOptions::m_firstTenHotKeysStart = 1;
-int CGetSetOptions::m_firstTenHotKeysFontSize = 5;
+int CGetSetOptions::m_firstTenHotKeysFontSize = DefaultHotKeyFontSize;
+int CGetSetOptions::m_quickPasteCornerRadius = DefaultQuickPasteCornerRadius;
 BOOL CGetSetOptions::m_moveSelectionOnOpenHotkey = TRUE;
 BOOL CGetSetOptions::m_allowBackToBackDuplicates = FALSE;
 BOOL CGetSetOptions::m_maintainSearchView = FALSE;
@@ -295,6 +297,7 @@ void CGetSetOptions::LoadSettings()
 	m_doubleKeyStrokeTimeout = GetDoubleKeyStrokeTimeout();
 	m_firstTenHotKeysStart = GetFirstTenHotKeysStart();
 	m_firstTenHotKeysFontSize = GetFirstTenHotKeysFontSize();
+	m_quickPasteCornerRadius = GetQuickPasteCornerRadius();
 	m_moveSelectionOnOpenHotkey = GetMoveSelectionOnOpenHotkey();
 	m_allowBackToBackDuplicates = GetAllowBackToBackDuplicates();
 	m_maintainSearchView = GetMaintainSearchView();
@@ -395,6 +398,8 @@ void CGetSetOptions::ConverSettingsToIni()
 	SetSaveMultiPaste(GetSaveMultiPaste());
 	SetShowPersistent(GetShowPersistent());
 	SetShowTextForFirstTenHotKeys(GetShowTextForFirstTenHotKeys());
+	SetFirstTenHotKeysFontSize(GetFirstTenHotKeysFontSize());
+	SetQuickPasteCornerRadius(GetQuickPasteCornerRadius());
 	SetMainHWND(GetMainHWND());
 	SetCaptionPos(GetCaptionPos());
 	SetAutoHide(GetAutoHide());
@@ -2948,13 +2953,26 @@ void CGetSetOptions::SetFirstTenHotKeysStart(int val)
 
 int CGetSetOptions::GetFirstTenHotKeysFontSize()
 {
-	return GetProfileLong("FirstTenHotKeysFontSize", 5);
+	int size = GetProfileLong(_T("FirstTenHotKeysFontSize"), DefaultHotKeyFontSize);
+	return std::clamp(size, MinHotKeyFontSize, MaxHotKeyFontSize);
 }
 
 void CGetSetOptions::SetFirstTenHotKeysFontSize(int val)
 {
-	m_firstTenHotKeysFontSize = val;
-	SetProfileLong("FirstTenHotKeysFontSize", val);
+	m_firstTenHotKeysFontSize = std::clamp(val, MinHotKeyFontSize, MaxHotKeyFontSize);
+	SetProfileLong(_T("FirstTenHotKeysFontSize"), m_firstTenHotKeysFontSize);
+}
+
+int CGetSetOptions::GetQuickPasteCornerRadius()
+{
+	int radius = GetProfileLong(_T("QuickPasteCornerRadius"), DefaultQuickPasteCornerRadius);
+	return std::clamp(radius, 0, MaxQuickPasteCornerRadius);
+}
+
+void CGetSetOptions::SetQuickPasteCornerRadius(int val)
+{
+	m_quickPasteCornerRadius = std::clamp(val, 0, MaxQuickPasteCornerRadius);
+	SetProfileLong(_T("QuickPasteCornerRadius"), m_quickPasteCornerRadius);
 }
 
 BOOL CGetSetOptions::GetAddCFHDROP_OnDrag()

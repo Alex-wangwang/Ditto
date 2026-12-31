@@ -418,6 +418,8 @@
 
 		//New strings added in 3.17 2-28-10
 		<Item English_Text = "Search" ID = "Search">搜索</Item>
+		<Item English_Text = "Quick Paste corner radius (0-24 logical pixels, 0 = square)" ID = "QuickPasteCornerRadius">快速粘贴窗口圆角半径（0–24 逻辑像素，0 为直角）</Item>
+		<Item English_Text = "First ten hot keys font size (5-24 pt)" ID = "FirstTenHotKeysFontSize">前十项序号字号（5–24 磅）</Item>
 		<Item English_Text = "Send All Copies" ID = "Send_All_Copies">发送所有复制项</Item>
 		<Item English_Text = "IP/Name" ID = "IP_Name">IP/名称</Item>
 		<Item English_Text = "Descriptions" ID = "Descriptions">说明</Item>
