@@ -66,6 +66,7 @@ public:
 	BOOL IsDisabled(void) {return (m_bIsDisabled == TRUE); }
 
 	void SetBkGnd(CDC* pDC);
+	void SetBackgroundColor(COLORREF color);
 
 	void SetToolTipText(CString spText, BOOL bActivate = TRUE);
 	void SetToolTipText(UINT nId, BOOL bActivate = TRUE);
@@ -113,6 +114,9 @@ protected:
 	DECLARE_MESSAGE_MAP()
 
 private:
+
+	void ClearCachedBitmaps();
+	COLORREF m_backgroundColor = CLR_NONE;
 
 	CDC		m_dcBk;			// button background
 	

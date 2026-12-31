@@ -467,6 +467,7 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	m_ShowGroupsFolderBottom.Create(NULL, WS_CHILD | BS_OWNERDRAW | WS_TABSTOP, CRect(0, 0, 0, 0), this, ID_SHOW_GROUPS_BOTTOM);
 	//m_ShowGroupsFolderBottom.LoadBitmaps(IDB_CLOSED_FOLDER, IDB_CLOSED_FOLDER_PRESSED, IDB_CLOSED_FOLDER_FOCUSED);
 	m_ShowGroupsFolderBottom.LoadStdImageDPI(m_DittoWindow.m_dpi.GetDPI(), open_folder_24, open_folder_30, open_folder_36, open_folder_42, open_folder_48, _T("PNG"), open_folder_54, open_folder_60, open_folder_66, open_folder_72, open_folder_78, open_folder_84);
+	m_ShowGroupsFolderBottom.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
 	m_ShowGroupsFolderBottom.ShowWindow(SW_SHOW);
 	m_ShowGroupsFolderBottom.SetToolTipText(theApp.m_Language.GetString(_T("GroupsTooltip"), _T("Groups")));
 	m_ShowGroupsFolderBottom.ModifyStyle(WS_TABSTOP, 0);
@@ -474,11 +475,13 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	m_BackButton.Create(NULL, WS_CHILD | BS_OWNERDRAW | WS_TABSTOP, CRect(0, 0, 0, 0), this, ID_BACK_BUTTON);
 	m_BackButton.LoadStdImageDPI(m_DittoWindow.m_dpi.GetDPI(), return_16, return_20, return_24, return_28, return_32, _T("PNG"));
 	m_BackButton.ModifyStyle(WS_TABSTOP, 0);
+	m_BackButton.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
 	m_BackButton.ShowWindow(SW_SHOW);
 
 	m_systemMenu.Create(NULL, WS_CHILD | BS_OWNERDRAW | WS_TABSTOP, CRect(0, 0, 0, 0), this, ID_SYSTEM_BUTTON);
 	m_systemMenu.LoadStdImageDPI(m_DittoWindow.m_dpi.GetDPI(), system_menu_2_24, system_menu_2_30, system_menu_2_36, system_menu_2_42, system_menu_2_48, _T("PNG"), system_menu_54, system_menu_60, system_menu_66, system_menu_72, system_menu_78, system_menu_84);
 	m_systemMenu.ModifyStyle(WS_TABSTOP, 0);
+	m_systemMenu.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
 	m_systemMenu.ShowWindow(SW_SHOW);
 
 	m_stGroup.Create(_T(""), WS_CHILD | WS_VISIBLE, CRect(0, 0, 0, 0), this, ID_GROUP_TEXT);
@@ -1118,6 +1121,9 @@ BOOL CQPasteWnd::ShowQPasteWindow(BOOL bFillList)
 
 	//Ensure we have the latest theme file, this checks the last write time so it doesn't read the file each time
 	CGetSetOptions::m_Theme.Load(CGetSetOptions::GetTheme(), false, true);
+	m_ShowGroupsFolderBottom.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
+	m_BackButton.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
+	m_systemMenu.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
 
 	SetCaptionColorActive(CGetSetOptions::m_bShowPersistent, theApp.GetConnectCV());
 	SetCaptionOn(CGetSetOptions::GetCaptionPos(), true, CGetSetOptions::m_Theme.GetCaptionSize(), CGetSetOptions::m_Theme.GetCaptionFontSize());
@@ -2335,6 +2341,11 @@ void CQPasteWnd::OnMenuProperties()
 
 void CQPasteWnd::UpdateFont()
 {
+	// The clipped parent DC cannot supply transparent button backgrounds.
+	m_ShowGroupsFolderBottom.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
+	m_BackButton.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
+	m_systemMenu.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
+
 	LOGFONT lf;
 	CGetSetOptions::GetFont(lf);
 	lf.lfHeight = m_DittoWindow.m_dpi.Scale(lf.lfHeight);

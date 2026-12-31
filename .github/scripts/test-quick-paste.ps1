@@ -144,6 +144,111 @@ function Save-ProbeImage([IntPtr]$Window, [string]$Name, [IntPtr]$Region = [IntP
     return $image
 }
 
+# Check only pixels safely inside the PNG's transparent area. Expanding the
+# alpha mask by one pixel covers GDI+ edge interpolation and the pressed offset.
+# Comparing with nearby parent background also supports colored/dark themes.
+function Get-ProbeButtonPixels([Drawing.Bitmap]$Image, [Drawing.Bitmap]$Icon, [Drawing.Rectangle]$Bounds,
+    [Drawing.Color]$Background, [IntPtr]$Region = [IntPtr]::Zero) {
+    $checked, $mismatches = 0, 0
+    for ($y = 1; $y -lt $Bounds.Height - 1; ++$y) {
+        for ($x = 1; $x -lt $Bounds.Width - 1; ++$x) {
+            if ($Region -ne [IntPtr]::Zero -and -not [QuickPasteProbe]::PtInRegion($Region, $x, $y)) { continue }
+            $transparent = $true
+            for ($dy = -1; $dy -le 1 -and $transparent; ++$dy) {
+                for ($dx = -1; $dx -le 1; ++$dx) {
+                    $ix = $x + $dx
+                    $iy = $y + $dy
+                    if ($ix -ge 0 -and $iy -ge 0 -and $ix -lt $Icon.Width -and $iy -lt $Icon.Height -and $Icon.GetPixel($ix, $iy).A -ne 0) {
+                        $transparent = $false
+                        break
+                    }
+                }
+            }
+            if (-not $transparent) { continue }
+            ++$checked
+            $pixel = $Image.GetPixel($Bounds.X + $x, $Bounds.Y + $y)
+            if ([math]::Abs([int]$pixel.R - $Background.R) -gt 4 -or
+                [math]::Abs([int]$pixel.G - $Background.G) -gt 4 -or
+                [math]::Abs([int]$pixel.B - $Background.B) -gt 4) { ++$mismatches }
+        }
+    }
+    return [ordered]@{transparentPixelsChecked=$checked; backgroundMismatches=$mismatches}
+}
+
+function Test-ButtonBackground([IntPtr]$Window, [Drawing.Bitmap]$Image, [string]$Name, [string]$State = 'normal') {
+    $windowRect = Get-ProbeRect $Window
+    $dpi = [QuickPasteProbe]::GetDpiForWindow($Window)
+    $buttons = @()
+    foreach ($id in 0x205, 0x210, 0x207) {
+        $button = [QuickPasteProbe]::GetDlgItem($Window, $id)
+        if ($button -eq [IntPtr]::Zero -or -not [QuickPasteProbe]::IsWindowVisible($button)) { continue }
+        $rect = Get-ProbeRect $button
+        $bounds = [Drawing.Rectangle]::new($rect.Left - $windowRect.Left, $rect.Top - $windowRect.Top,
+            $rect.Right - $rect.Left, $rect.Bottom - $rect.Top)
+        if ($bounds.Width -le 2 -or $bounds.Height -le 2) { throw "Undersized icon button $id for $Name" }
+        # Follow LoadStdImageDPI's resource thresholds, including its capped
+        # return-button resources above 200% (do not scale the PNG mask).
+        $thresholds = if ($id -eq 0x207) { @(192,168,144,120,96) } else { @(336,312,288,264,240,216,192,168,144,120,96) }
+        $threshold = @($thresholds | Where-Object { $_ -le [math]::Max(96, $dpi) })[0]
+        $size = if ($id -eq 0x207) { [int]($threshold / 6) } else { [int]($threshold / 4) }
+        $asset = if ($id -eq 0x205) { "open_folder_$size" }
+            elseif ($id -eq 0x207) { "return_$size" }
+            elseif ($threshold -le 192) { "system_menu_2_$size" } else { "system_menu_$size" }
+        $icon = [Drawing.Bitmap]::new((Join-Path $PWD "res/$asset.png"))
+        $region = [QuickPasteProbe]::CreateRectRgn(0, 0, 0, 0)
+        try {
+            $regionType = [QuickPasteProbe]::GetWindowRgn($button, $region)
+            $gap = [math]::Max(1, [int][math]::Floor(2 * $dpi / 96 + 0.5))
+            # Bottom buttons have an empty strip above; the return button has
+            # an empty gap before the group label. Neither sample touches text.
+            $sampleX = if ($id -eq 0x207) { $bounds.Right + $gap } else { $bounds.X + [int]($bounds.Width / 2) }
+            $sampleY = if ($id -eq 0x207) { $bounds.Y + [int]($bounds.Height / 2) } else { $bounds.Y - $gap }
+            $background = $Image.GetPixel($sampleX, $sampleY)
+            $counts = Get-ProbeButtonPixels $Image $icon $bounds $background $(if ($regionType -ne 0) { $region } else { [IntPtr]::Zero })
+            if ($counts.transparentPixelsChecked -lt 15 -or $counts.backgroundMismatches -gt 0) {
+                throw "Icon button $id background differs for $Name ($State): $($counts.backgroundMismatches) of $($counts.transparentPixelsChecked) transparent pixels"
+            }
+            $buttons += [ordered]@{id=$id; asset=$asset; backgroundRgb=@([int]$background.R,[int]$background.G,[int]$background.B);
+                transparentPixelsChecked=$counts.transparentPixelsChecked; backgroundMismatches=$counts.backgroundMismatches}
+        } finally {
+            $icon.Dispose()
+            [void][QuickPasteProbe]::DeleteObject($region)
+        }
+    }
+    if ($buttons.Count -lt 2) { throw "Expected both bottom icon buttons for $Name" }
+    $script:probeResults.Add([ordered]@{name="buttons-$Name"; state=$State; actualDpi=$dpi; buttons=$buttons})
+}
+
+function Test-ButtonStates([IntPtr]$Window, [string]$Name) {
+    $buttons = @(0x205,0x210,0x207 | ForEach-Object { [QuickPasteProbe]::GetDlgItem($Window, $_) } |
+        Where-Object { $_ -ne [IntPtr]::Zero -and [QuickPasteProbe]::IsWindowVisible($_) })
+    $region = [QuickPasteProbe]::CreateRectRgn(0, 0, 0, 0)
+    $regionType = [QuickPasteProbe]::GetWindowRgn($Window, $region)
+    try {
+        foreach ($state in 'hover', 'pressed', 'restored') {
+            foreach ($button in $buttons) {
+                if ($state -eq 'hover') { [void][QuickPasteProbe]::SendMessage($button, 0x2A1, 0, 0) } # WM_MOUSEHOVER
+                elseif ($state -eq 'pressed') {
+                    [void][QuickPasteProbe]::SendMessage($button, 0xF3, 1, 0) # BM_SETSTATE changes appearance without a command
+                    if (([QuickPasteProbe]::SendMessage($button, 0xF2, 0, 0).ToInt32() -band 4) -eq 0) { throw 'Button did not enter its pressed state' }
+                } else {
+                    [void][QuickPasteProbe]::SendMessage($button, 0xF3, 0, 0)
+                    [void][QuickPasteProbe]::SendMessage($button, 0x2A3, 0, 0) # WM_MOUSELEAVE
+                }
+            }
+            Start-Sleep -Milliseconds 60
+            $image = Save-ProbeImage $Window "buttons-$Name-$state" $(if ($regionType -eq 3) { $region } else { [IntPtr]::Zero })
+            try { Test-ButtonBackground $Window $image $Name $state } finally { $image.Dispose() }
+        }
+    } finally {
+        foreach ($button in $buttons) {
+            [void][QuickPasteProbe]::SendMessage($button, 0xF3, 0, 0)
+            [void][QuickPasteProbe]::SendMessage($button, 0x2A3, 0, 0)
+        }
+        [void][QuickPasteProbe]::DeleteObject($region)
+    }
+}
+
 function Test-PopupInterior([IntPtr]$Window, [int]$Width, [int]$Height, [int]$Radius, [int]$Dpi, [string]$Name) {
     $windowRect = Get-ProbeRect $Window
     $client = [QuickPasteProbe+Rect]::new()
@@ -210,6 +315,7 @@ function Test-PopupSize([IntPtr]$Window, [int]$Width, [int]$Height, [int]$Radius
             $innerRadius = [math]::Max(0, $r - $border)
             $inner = [QuickPasteProbe]::CreateRoundRectRgn($border, $border, $Width - $border + 1, $Height - $border + 1, 2 * $innerRadius, 2 * $innerRadius)
             try {
+                Test-ButtonBackground $Window $image $Name
                 if ($r -gt 0) {
                     $locked = $image.LockBits([Drawing.Rectangle]::new(0, 0, $Width, $Height), [Drawing.Imaging.ImageLockMode]::ReadOnly, $image.PixelFormat)
                     try {
@@ -220,7 +326,7 @@ function Test-PopupSize([IntPtr]$Window, [int]$Width, [int]$Height, [int]$Radius
                     $checked, $mismatches = $counts
                     if ($checked -eq 0 -or $mismatches -gt 0) { throw "Discontinuous rounded border for ${Name}: $mismatches of $checked pixels differ" }
                     Write-Host "Verified $checked continuous border pixels for $Name"
-                    $script:probeResults[$script:probeResults.Count - 1].borderPixelsChecked = $checked
+                    ($script:probeResults | Where-Object { $_.name -eq $Name } | Select-Object -Last 1).borderPixelsChecked = $checked
                 }
             } finally {
                 [void][QuickPasteProbe]::DeleteObject($inner)
@@ -401,6 +507,7 @@ function Test-GroupPanel([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [int]$R
             $count = [QuickPasteProbe]::SendMessage($List, 0x1004, 0, 0).ToInt32()
             if ([DateTime]::UtcNow -gt $limit) { throw 'Nested group selection did not show its one synthetic clip' }
         } until (-not [QuickPasteProbe]::IsWindowVisible($tree) -and $count -eq 1)
+        Test-ButtonStates $Popup "groups-$Name-entered"
         $tree = Open-ProbeGroupTree $Popup $ProcessId
         $root = [QuickPasteProbe]::SendMessage($tree, 0x110A, 0, 0)
         [void][QuickPasteProbe]::SendMessage($tree, 0x110B, 9, $root)
@@ -476,6 +583,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         $rows = [QuickPasteProbe]::SendMessage($list, 0x1028, 0, 0).ToInt32()
         if ($rows -le 0) { throw "No complete rows visible for $Name" }
         Write-Host "$Name fits $rows full rows"
+        if ($Name -in 'default', 'square', 'colored-theme') { Test-ButtonStates $wnd $Name }
         if ($Name -eq 'default') {
             Test-ResizeSequence $wnd $list $Radius
             Test-AdvancedLocalization $wnd $app.Id
@@ -506,6 +614,7 @@ try {
     [void](Test-QuickPaste 'caption-left' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=3'))
     [void](Test-QuickPaste 'caption-top-native-scrollbar' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=4', 'UseModernScrollBar=0', 'ShowScrollBar=1'))
     [void](Test-QuickPaste 'custom-font' 12 @('[DisplayFont6]', 'FaceName=Consolas', 'Height=-20', 'Weight=500', 'CharSet=1', 'Quality=5'))
+    [void](Test-QuickPaste 'colored-theme' 12 @('Theme2=Selenized Dark'))
 } finally {
     [ordered]@{environment='Isolated GitHub-hosted Windows'; dpiCoverage='Actual runner DPI only; no fabricated WM_DPICHANGED. Real high-DPI startup and monitor migration require physical-machine testing.';
         checks=$script:probeResults} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath 'checks/window-checks.json' -Encoding utf8

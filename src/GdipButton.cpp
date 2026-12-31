@@ -64,6 +64,7 @@ CGdipButton::CGdipButton()
 
 CGdipButton::~CGdipButton()
 {
+	ClearCachedBitmaps();
 	if(m_pStdImage) delete m_pStdImage;
 	if(m_pAltImage) delete m_pAltImage;
 	if(m_pToolTip)	delete m_pToolTip;
@@ -169,13 +170,45 @@ void CGdipButton::Reset()
 	delete m_pToolTip;
 	m_pToolTip = NULL;
 
-	m_bHaveBitmaps = FALSE;
 	m_bHaveAltImage = FALSE;
+	ClearCachedBitmaps();
+}
 
-	m_dcStd.DeleteDC();
-	m_dcStdP.DeleteDC();
-	m_dcStdH.DeleteDC();
-	m_dcBk.DeleteDC();
+void CGdipButton::ClearCachedBitmaps()
+{
+	// Each cache DC owns its selected compatible bitmap. Delete the DC first
+	// to release that selection before freeing the bitmap.
+	auto clearDC = [](CDC& dc)
+	{
+		if (dc.GetSafeHdc() != NULL)
+		{
+			HGDIOBJ bitmap = ::GetCurrentObject(dc.GetSafeHdc(), OBJ_BITMAP);
+			dc.DeleteDC();
+			if (bitmap != NULL)
+				::DeleteObject(bitmap);
+		}
+	};
+	clearDC(m_dcBk);
+	clearDC(m_dcStd);
+	clearDC(m_dcStdP);
+	clearDC(m_dcStdH);
+	clearDC(m_dcAlt);
+	clearDC(m_dcAltP);
+	clearDC(m_dcAltH);
+	clearDC(m_dcGS);
+	m_pCurBtn = NULL;
+	m_bHaveBitmaps = FALSE;
+}
+
+void CGdipButton::SetBackgroundColor(COLORREF color)
+{
+	if (m_backgroundColor == color)
+		return;
+
+	m_backgroundColor = color;
+	ClearCachedBitmaps();
+	if (GetSafeHwnd() != NULL)
+		Invalidate();
 }
 
 void CGdipButton::Test(CString c)
@@ -241,7 +274,7 @@ HBRUSH CGdipButton::CtlColor(CDC* pScreenDC, UINT nCtlColor)
 		Gdiplus::Graphics graphics(pDC->m_hDC);
 
 		// background
-		if (m_dcBk.m_hDC == NULL)
+		if (m_backgroundColor == CLR_NONE && m_dcBk.m_hDC == NULL)
 		{
 
 			CRect rect1;
@@ -440,7 +473,10 @@ void CGdipButton::PaintBk(CDC *pDC)
 {
 	CRect rect;
 	GetClientRect(rect);
-	pDC->BitBlt(0, 0, rect.Width(), rect.Height(), &m_dcBk, 0, 0, SRCCOPY);
+	if (m_backgroundColor != CLR_NONE)
+		pDC->FillSolidRect(rect, m_backgroundColor);
+	else
+		pDC->BitBlt(0, 0, rect.Width(), rect.Height(), &m_dcBk, 0, 0, SRCCOPY);
 }
 
 //=============================================================================
