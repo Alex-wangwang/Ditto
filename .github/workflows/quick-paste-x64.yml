@@ -1,0 +1,42 @@
+name: Ditto portable x64
+
+on:
+  push:
+    branches: [self/quick-paste-ui]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'Alex-wangwang/Ditto'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+      - name: Restore native packages
+        run: nuget restore CP_Main_10.sln -NonInteractive
+      - name: Build Release x64
+        run: msbuild CP_Main_10.sln /m /p:Configuration=Release /p:Platform=x64 /verbosity:minimal
+      - name: Assemble portable app
+        shell: pwsh
+        run: |
+          $out = 'dist/Ditto'
+          New-Item -ItemType Directory -Path "$out/Addins", "$out/Language", "$out/Themes" -Force | Out-Null
+          Copy-Item -LiteralPath 'Release64/Ditto.exe', 'Release64/ICU_Loader.dll', 'DittoSetup/portable', 'LICENSE' -Destination $out
+          Copy-Item -LiteralPath 'Release64/Addins/DittoUtil.dll' -Destination "$out/Addins"
+          Copy-Item -Path 'Debug/Language/*.xml' -Destination "$out/Language"
+          Copy-Item -Path 'Debug/Themes/*.xml' -Destination "$out/Themes"
+          foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'mfc140u.dll') {
+            Copy-Item -LiteralPath "$env:WINDIR/System32/$dll" -Destination $out
+          }
+          Get-FileHash -LiteralPath "$out/Ditto.exe" | Format-List
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Ditto-Portable-x64
+          path: dist/
+          if-no-files-found: error
