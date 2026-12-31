@@ -77,7 +77,7 @@ void CModernScrollBar::SetColors(COLORREF trackColor, COLORREF thumbColor, COLOR
 		Invalidate();
 }
 
-void CModernScrollBar::UpdateScrollBar()
+void CModernScrollBar::UpdateScrollBar(bool redraw)
 {
 	if (!m_pListCtrl || !m_pListCtrl->m_hWnd)
 		return;
@@ -158,7 +158,11 @@ void CModernScrollBar::UpdateScrollBar()
 
 	if (currentRect != scrollRect)
 	{
-		MoveWindow(&scrollRect);
+		if (redraw)
+			MoveWindow(&scrollRect);
+		else
+			SetWindowPos(NULL, scrollRect.left, scrollRect.top, scrollRect.Width(), scrollRect.Height(),
+				SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
 	}	
 
 	// Ensure visible
@@ -171,7 +175,7 @@ void CModernScrollBar::UpdateScrollBar()
 	Invalidate();
 	
 	// Bring to front
-	SetWindowPos(&CWnd::wndTop, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+	SetWindowPos(&CWnd::wndTop, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | (redraw ? 0 : SWP_NOREDRAW));
 }
 
 CRect CModernScrollBar::GetThumbRect()

@@ -29,6 +29,7 @@ public:
 	int GetSelectedTree();
 	bool AddNode(CString csText, int id);
 	bool m_showRightClickMenu;
+	void SetQuickPasteFont(const LOGFONT& font, int dpi);
 
 protected:
 	void FillTree(int parentId, HTREEITEM hParent);
@@ -40,10 +41,30 @@ protected:
 	bool DoActionDeleteSelected();
 	bool DoActionClipProperties();
 	void UpdateMenuShortCut(CCmdUI *pCmdUI, DWORD action);
+	void ApplyQuickPasteFont(int dpi);
+	void UpdateQuickPasteAppearance();
+	void UpdatePopupRegion();
+	bool CreatePopupRegion(CRgn& region, CSize size, int inset = 0) const;
+	CRect GetFolderRect(HTREEITEM item);
+	CRect GetExpandButtonRect(HTREEITEM item);
+	bool IsExpandButton(CPoint point, HTREEITEM& item);
 
 	HWND m_NotificationWnd;
 	CBitmap m_bmOpenFolder;
 	CBitmap m_bmClosedFolder;
+	CImageList m_images;
+	CImageList m_panelImages;
+	CFont m_panelFont;
+	LOGFONT m_panelFontSpec = {};
+	int m_panelFontSpecDpi = 96;
+	bool m_quickPastePanel = false;
+	int m_panelDpi = 96;
+	int m_panelRadius = 0;
+	int m_panelInset = 0;
+	int m_glyphSize = 10;
+	int m_folderSize = 20;
+	CSize m_regionSize = CSize(0, 0);
+	int m_regionRadius = -1;
 	bool m_bSendAllready;
 	CAccels m_actions;
 
@@ -70,6 +91,12 @@ protected:
 	afx_msg void OnKeydown(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnRclickQuickPaste(NMHDR *pNMHDR, LRESULT *pResult);
 	afx_msg void OnRButtonDown(UINT nFlags, CPoint point);
+	afx_msg void OnLButtonDown(UINT nFlags, CPoint point);
+	afx_msg void OnCustomDraw(NMHDR* pNMHDR, LRESULT* pResult);
+	afx_msg void OnNcCalcSize(BOOL bCalcValidRects, NCCALCSIZE_PARAMS* lpncsp);
+	afx_msg void OnNcPaint();
+	afx_msg void OnWindowPosChanged(WINDOWPOS* lpwndpos);
+	afx_msg LRESULT OnDpiChanged(WPARAM wParam, LPARAM lParam);
 	//}}AFX_MSG
 
 	DECLARE_MESSAGE_MAP()

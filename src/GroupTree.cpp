@@ -38,6 +38,12 @@ BEGIN_MESSAGE_MAP(CGroupTree, CTreeCtrl)
 	ON_NOTIFY_REFLECT(NM_DBLCLK, OnDblclk)
 	ON_NOTIFY_REFLECT(TVN_KEYDOWN, OnKeydown)
 	ON_WM_RBUTTONDOWN()
+	ON_WM_LBUTTONDOWN()
+	ON_NOTIFY_REFLECT(NM_CUSTOMDRAW, OnCustomDraw)
+	ON_WM_NCCALCSIZE()
+	ON_WM_NCPAINT()
+	ON_WM_WINDOWPOSCHANGED()
+	ON_MESSAGE(WM_DPICHANGED, OnDpiChanged)
 	//}}AFX_MSG_MAP
 	ON_COMMAND(ID_MENU_NEWGROUP32896, &CGroupTree::OnMenuNewgroup32896)
 	ON_COMMAND(ID_MENU_DELETEGROUP, &CGroupTree::OnMenuDeletegroup)
@@ -64,18 +70,16 @@ int CGroupTree::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	if (CTreeCtrl::OnCreate(lpCreateStruct) == -1)
 		return -1;
 
-	CImageList iml;
-	iml.Create(18, 16, ILC_COLOR | ILC_MASK, 0, 1);
+	m_images.Create(18, 16, ILC_COLOR | ILC_MASK, 0, 1);
 
 	m_bmClosedFolder.LoadBitmap(IDB_CLOSED_FOLDER);
-	iml.Add(&m_bmClosedFolder, RGB(255, 0, 0));
+	m_images.Add(&m_bmClosedFolder, RGB(255, 0, 0));
 
 	m_bmOpenFolder.LoadBitmap(IDB_CLOSED_FOLDER);
-	iml.Add(&m_bmOpenFolder, RGB(255, 0, 0));
+	m_images.Add(&m_bmOpenFolder, RGB(255, 0, 0));
 	
 
-	SetImageList(&iml, TVSIL_NORMAL);
-	iml.Detach();
+	SetImageList(&m_images, TVSIL_NORMAL);
 
 	m_actions.AddAccel(ActionEnums::NEWGROUP, ACCEL_MAKEKEY(VK_F7, HOTKEYF_CONTROL));
 	m_actions.AddAccel(ActionEnums::CLIP_PROPERTIES, ACCEL_MAKEKEY(VK_RETURN, HOTKEYF_ALT));
@@ -84,6 +88,319 @@ int CGroupTree::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	
 
 	return 0;
+}
+
+void CGroupTree::SetQuickPasteFont(const LOGFONT& font, int dpi)
+{
+	if (!GetSafeHwnd())
+		return;
+
+	// Keep the caller's font and its DPI as an immutable baseline. The popup
+	// can be placed on a different monitor from the Quick Paste window.
+	m_panelFontSpec = font;
+	m_panelFontSpecDpi = max(96, dpi);
+	ApplyQuickPasteFont(GetDpiForWindow(m_hWnd));
+}
+
+void CGroupTree::ApplyQuickPasteFont(int dpi)
+{
+	dpi = max(96, dpi);
+	LOGFONT font = m_panelFontSpec;
+	font.lfHeight = MulDiv(font.lfHeight, dpi, m_panelFontSpecDpi);
+	font.lfWidth = MulDiv(font.lfWidth, dpi, m_panelFontSpecDpi);
+	CFont nextFont;
+	if (!nextFont.CreateFontIndirect(&font))
+		return;
+	m_quickPastePanel = true;
+	m_panelDpi = dpi;
+	SetFont(&nextFont, FALSE);
+	m_panelFont.DeleteObject();
+	m_panelFont.Attach((HFONT)nextFont.Detach());
+
+	// Keep native tree navigation and accessibility, while drawing modern rows.
+	ModifyStyle(TVS_HASLINES | WS_BORDER, TVS_HASBUTTONS | TVS_LINESATROOT | TVS_SHOWSELALWAYS | TVS_FULLROWSELECT);
+	ModifyStyleEx(WS_EX_CLIENTEDGE | WS_EX_STATICEDGE, 0);
+	SetExtendedStyle(TVS_EX_DOUBLEBUFFER, TVS_EX_DOUBLEBUFFER);
+	SetImageList(NULL, TVSIL_NORMAL);
+
+	CClientDC dc(this);
+	CFont* oldFont = dc.SelectObject(&m_panelFont);
+	TEXTMETRIC metrics = {};
+	dc.GetTextMetrics(&metrics);
+	dc.SelectObject(oldFont);
+	m_glyphSize = max(MulDiv(10, m_panelDpi, 96), min(metrics.tmHeight, MulDiv(16, m_panelDpi, 96)));
+	m_folderSize = max(MulDiv(20, m_panelDpi, 96), min(metrics.tmHeight, MulDiv(28, m_panelDpi, 96)));
+	// Reserve native icon space for hit testing and horizontal scrolling.
+	// Item custom draw supplies the DPI-scaled folder instead of a bitmap.
+	m_panelImages.DeleteImageList();
+	if (m_panelImages.Create(m_folderSize + MulDiv(4, m_panelDpi, 96), m_folderSize, ILC_COLOR32 | ILC_MASK, 2, 1))
+	{
+		m_panelImages.SetImageCount(2);
+		SetImageList(&m_panelImages, TVSIL_NORMAL);
+	}
+	SetIndent(max(MulDiv(24, m_panelDpi, 96), m_glyphSize + MulDiv(12, m_panelDpi, 96)));
+	SetItemHeight(max(max(MulDiv(30, m_panelDpi, 96), metrics.tmHeight + MulDiv(12, m_panelDpi, 96)),
+		m_folderSize + MulDiv(8, m_panelDpi, 96)));
+	UpdateQuickPasteAppearance();
+}
+
+void CGroupTree::UpdateQuickPasteAppearance()
+{
+	if (!m_quickPastePanel)
+		return;
+
+	m_panelRadius = MulDiv(CGetSetOptions::m_quickPasteCornerRadius, m_panelDpi, 96);
+	// The rectangular tree client stays inside the rounded inner frame.
+	const int border = max(1, MulDiv(2, m_panelDpi, 96));
+	m_panelInset = max(MulDiv(6, m_panelDpi, 96), (m_panelRadius + 2) / 3 + border);
+	SetWindowPos(NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+	UpdatePopupRegion();
+	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
+}
+
+bool CGroupTree::CreatePopupRegion(CRgn& region, CSize size, int inset) const
+{
+	if (size.cx <= 2 * inset || size.cy <= 2 * inset)
+		return region.CreateRectRgn(0, 0, 0, 0) != FALSE;
+
+	const int radius = max(0, m_panelRadius - inset);
+	if (radius == 0)
+		return region.CreateRectRgn(inset, inset, size.cx - inset, size.cy - inset) != FALSE;
+
+	return region.CreateRoundRectRgn(inset, inset, size.cx - inset + 1, size.cy - inset + 1, 2 * radius, 2 * radius) != FALSE;
+}
+
+void CGroupTree::UpdatePopupRegion()
+{
+	if (!m_quickPastePanel)
+		return;
+
+	CRect window;
+	GetWindowRect(window);
+	if (m_regionSize == window.Size() && m_regionRadius == m_panelRadius)
+		return;
+
+	CRgn region;
+	if (m_panelRadius > 0 && !CreatePopupRegion(region, window.Size()))
+		return;
+	// SetWindowRgn can synchronously send WM_WINDOWPOSCHANGED. Publish the
+	// cache first so that its handler cannot recursively apply this region.
+	const CSize previousSize = m_regionSize;
+	const int previousRadius = m_regionRadius;
+	m_regionSize = window.Size();
+	m_regionRadius = m_panelRadius;
+	if (SetWindowRgn(m_panelRadius > 0 ? (HRGN)region.GetSafeHandle() : NULL, FALSE))
+	{
+		if (m_panelRadius > 0)
+			region.Detach();
+	}
+	else
+	{
+		m_regionSize = previousSize;
+		m_regionRadius = previousRadius;
+	}
+}
+
+void CGroupTree::OnNcCalcSize(BOOL bCalcValidRects, NCCALCSIZE_PARAMS* lpncsp)
+{
+	if (!m_quickPastePanel)
+	{
+		CTreeCtrl::OnNcCalcSize(bCalcValidRects, lpncsp);
+		return;
+	}
+
+	// Leave native scrollbar calculation in place, then add popup padding.
+	CTreeCtrl::OnNcCalcSize(bCalcValidRects, lpncsp);
+	CRect client(lpncsp->rgrc[0]);
+	client.DeflateRect(min(m_panelInset, max(0, client.Width() / 2)),
+		min(m_panelInset, max(0, client.Height() / 2)));
+	lpncsp->rgrc[0] = client;
+}
+
+void CGroupTree::OnNcPaint()
+{
+	if (!m_quickPastePanel)
+	{
+		CTreeCtrl::OnNcPaint();
+		return;
+	}
+
+	// Let the native control paint any scrollbars before drawing the frame.
+	CTreeCtrl::OnNcPaint();
+	CWindowDC dc(this);
+	CRect window, client;
+	GetWindowRect(window);
+	GetClientRect(client);
+	ClientToScreen(client);
+	client.OffsetRect(-window.TopLeft());
+	CRgn outer, inner;
+	if (!CreatePopupRegion(outer, window.Size()) ||
+		!CreatePopupRegion(inner, window.Size(), max(1, MulDiv(2, m_panelDpi, 96))))
+		return;
+
+	// Preserve native scrollbars, which lie between the client and frame.
+	const DWORD style = GetStyle();
+	if (style & WS_VSCROLL)
+		client.right += GetSystemMetricsForDpi(SM_CXVSCROLL, m_panelDpi);
+	if (style & WS_HSCROLL)
+		client.bottom += GetSystemMetricsForDpi(SM_CYHSCROLL, m_panelDpi);
+	dc.ExcludeClipRect(client);
+	CBrush background(CGetSetOptions::m_Theme.GroupTreeBG());
+	dc.FillRgn(&outer, &background);
+	outer.CombineRgn(&outer, &inner, RGN_DIFF);
+	CBrush border(CGetSetOptions::m_Theme.Border());
+	dc.FillRgn(&outer, &border);
+}
+
+void CGroupTree::OnWindowPosChanged(WINDOWPOS* lpwndpos)
+{
+	CTreeCtrl::OnWindowPosChanged(lpwndpos);
+	UpdatePopupRegion();
+}
+
+LRESULT CGroupTree::OnDpiChanged(WPARAM wParam, LPARAM lParam)
+{
+	if (!m_quickPastePanel)
+		return Default();
+
+	ApplyQuickPasteFont(HIWORD(wParam));
+	const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
+	if (suggested)
+		SetWindowPos(NULL, suggested->left, suggested->top,
+			suggested->right - suggested->left, suggested->bottom - suggested->top,
+			SWP_NOZORDER | SWP_NOACTIVATE);
+	return 0;
+}
+
+CRect CGroupTree::GetFolderRect(HTREEITEM item)
+{
+	CRect text;
+	if (!GetItemRect(item, text, TRUE))
+		return CRect(0, 0, 0, 0);
+
+	const int right = text.left - MulDiv(6, m_panelDpi, 96);
+	const int top = text.CenterPoint().y - m_folderSize / 2;
+	return CRect(right - m_folderSize, top, right, top + m_folderSize);
+}
+
+CRect CGroupTree::GetExpandButtonRect(HTREEITEM item)
+{
+	CRect row;
+	if (!GetItemRect(item, row, TRUE))
+		return CRect(0, 0, 0, 0);
+
+	const CRect folder = GetFolderRect(item);
+	const int right = folder.left - MulDiv(4, m_panelDpi, 96);
+	return CRect(right - GetIndent(), row.top, right, row.bottom);
+}
+
+bool CGroupTree::IsExpandButton(CPoint point, HTREEITEM& item)
+{
+	UINT flags = 0;
+	item = HitTest(point, &flags);
+	return item && ItemHasChildren(item) && GetExpandButtonRect(item).PtInRect(point);
+}
+
+void CGroupTree::OnLButtonDown(UINT nFlags, CPoint point)
+{
+	HTREEITEM item = NULL;
+	if (m_quickPastePanel && IsExpandButton(point, item))
+	{
+		SetFocus();
+		Expand(item, TVE_TOGGLE);
+		return;
+	}
+	CTreeCtrl::OnLButtonDown(nFlags, point);
+}
+
+void CGroupTree::OnCustomDraw(NMHDR* pNMHDR, LRESULT* pResult)
+{
+	*pResult = CDRF_DODEFAULT;
+	if (!m_quickPastePanel)
+		return;
+
+	NMTVCUSTOMDRAW* draw = reinterpret_cast<NMTVCUSTOMDRAW*>(pNMHDR);
+	if (draw->nmcd.dwDrawStage == CDDS_PREPAINT)
+	{
+		*pResult = CDRF_NOTIFYITEMDRAW;
+		return;
+	}
+	if (draw->nmcd.dwDrawStage != CDDS_ITEMPREPAINT)
+		return;
+
+	CDC* dc = CDC::FromHandle(draw->nmcd.hdc);
+	const int saved = dc->SaveDC();
+	HTREEITEM item = reinterpret_cast<HTREEITEM>(draw->nmcd.dwItemSpec);
+	const bool selected = (draw->nmcd.uItemState & CDIS_SELECTED) != 0;
+	CRect client;
+	GetClientRect(client);
+	CRect row(draw->nmcd.rc);
+	row.left = client.left;
+	row.right = client.right;
+	dc->FillSolidRect(row, CGetSetOptions::m_Theme.GroupTreeBG());
+	COLORREF color = CGetSetOptions::m_Theme.GroupTreeText();
+	if (selected)
+	{
+		row.DeflateRect(0, MulDiv(1, m_panelDpi, 96));
+		CBrush selectedBrush(CGetSetOptions::m_Theme.ListBoxSelectedBG());
+		dc->SelectObject(&selectedBrush);
+		dc->SelectStockObject(NULL_PEN);
+		dc->RoundRect(row, CPoint(MulDiv(8, m_panelDpi, 96), MulDiv(8, m_panelDpi, 96)));
+		color = CGetSetOptions::m_Theme.ListBoxSelectedText();
+		dc->SelectStockObject(NULL_BRUSH);
+	}
+
+	CRect text;
+	if (GetItemRect(item, text, TRUE))
+	{
+		{
+			Gdiplus::Graphics graphics(dc->m_hDC);
+			graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+			Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)), 2.0f * m_panelDpi / 96);
+			pen.SetLineJoin(Gdiplus::LineJoinRound);
+			const CRect folder = GetFolderRect(item);
+			const float unit = m_folderSize / 20.0f;
+			const float left = static_cast<float>(folder.left);
+			const float top = static_cast<float>(folder.top);
+			Gdiplus::PointF outline[] = {
+				{left + 2 * unit, top + 5 * unit}, {left + 2 * unit, top + 3 * unit},
+				{left + 8 * unit, top + 3 * unit}, {left + 10 * unit, top + 6 * unit},
+				{left + 18 * unit, top + 6 * unit}, {left + 18 * unit, top + 17 * unit},
+				{left + 2 * unit, top + 17 * unit}, {left + 2 * unit, top + 5 * unit}
+			};
+			graphics.DrawLines(&pen, outline, _countof(outline));
+			graphics.DrawLine(&pen, left + 2 * unit, top + 7 * unit, left + 18 * unit, top + 7 * unit);
+			if (ItemHasChildren(item))
+			{
+				const CRect button = GetExpandButtonRect(item);
+				const float x = static_cast<float>(button.CenterPoint().x);
+				const float y = static_cast<float>(button.CenterPoint().y);
+				const float half = m_glyphSize / 2.0f;
+				Gdiplus::PointF points[3];
+				if (GetItemState(item, TVIS_EXPANDED) & TVIS_EXPANDED)
+				{
+					points[0] = Gdiplus::PointF(x - half, y - half / 2);
+					points[1] = Gdiplus::PointF(x, y + half / 2);
+					points[2] = Gdiplus::PointF(x + half, y - half / 2);
+				}
+				else
+				{
+					points[0] = Gdiplus::PointF(x - half / 2, y - half);
+					points[1] = Gdiplus::PointF(x + half / 2, y);
+					points[2] = Gdiplus::PointF(x - half / 2, y + half);
+				}
+				graphics.DrawLines(&pen, points, 3);
+			}
+		}
+		text.right = client.right - MulDiv(4, m_panelDpi, 96);
+		dc->SelectObject(&m_panelFont);
+		dc->SetBkMode(TRANSPARENT);
+		dc->SetTextColor(color);
+		CString label = GetItemText(item);
+		dc->DrawText(label, text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+	}
+	dc->RestoreDC(saved);
+	*pResult = CDRF_SKIPDEFAULT;
 }
 
 BOOL CGroupTree::PreTranslateMessage(MSG *pMsg)
@@ -175,6 +492,9 @@ bool CGroupTree::DoActionClipProperties()
 
 void CGroupTree::FillTree()
 {	
+	const bool suspendRedraw = m_quickPastePanel && IsWindowVisible();
+	if (suspendRedraw)
+		SetRedraw(FALSE);
 	this->SetBkColor(CGetSetOptions::m_Theme.GroupTreeBG());
 	this->SetTextColor(CGetSetOptions::m_Theme.GroupTreeText());
 
@@ -182,6 +502,8 @@ void CGroupTree::FillTree()
 	m_bSendAllready = false;
 
 	HTREEITEM hItem = InsertItem(_T("-No Group-"), TVI_ROOT);
+	if (m_quickPastePanel)
+		SetItemImage(hItem, 0, 1);
 	SetItemData(hItem, -1);
 
 	SetItemState(hItem, TVIS_EXPANDED, TVIS_EXPANDED);
@@ -190,6 +512,12 @@ void CGroupTree::FillTree()
 		SelectItem(hItem);
 	
 	FillTree(-1, hItem);
+	if (m_quickPastePanel)
+	{
+		if (suspendRedraw)
+			SetRedraw(TRUE);
+		UpdateQuickPasteAppearance();
+	}
 }
 
 
@@ -259,6 +587,18 @@ void CGroupTree::OnActivate(UINT nState, CWnd* pWndOther, BOOL bMinimized)
 
 void CGroupTree::OnDblclk(NMHDR* pNMHDR, LRESULT* pResult) 
 {
+	if (m_quickPastePanel)
+	{
+		CPoint point;
+		GetCursorPos(&point);
+		ScreenToClient(&point);
+		HTREEITEM item = NULL;
+		if (IsExpandButton(point, item))
+		{
+			*pResult = 1;
+			return;
+		}
+	}
 	HTREEITEM hItem =  GetNextItem(TVI_ROOT, TVGN_CARET);
 	if(hItem)
 		SendToParent((int)GetItemData(hItem));

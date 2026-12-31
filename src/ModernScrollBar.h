@@ -24,7 +24,7 @@ public:
 	BOOL Create(CWnd* pParentWnd, CListCtrl* pListCtrl, ScrollBarOrientation orientation = ScrollBarOrientation::Vertical);
 	
 	// Update scrollbar position and visibility based on list state
-	void UpdateScrollBar();
+	void UpdateScrollBar(bool redraw = true);
 	
 	// Set scrollbar colors from theme
 	void SetColors(COLORREF trackColor, COLORREF thumbColor, COLORREF thumbHoverColor);

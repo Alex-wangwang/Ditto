@@ -352,6 +352,7 @@ private:
 	void UpdateControlRegions();
 	CSize m_cornerRegionSize{ 0, 0 };
 	int m_cornerRegionRadius = -1;
+	bool m_movingControls = false;
 
     // Generated message map functions
 protected:

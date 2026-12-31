@@ -10,12 +10,19 @@ using System.Runtime.InteropServices;
 public static class QuickPasteProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential, CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public struct LogFont {
+        public int Height, Width, Escapement, Orientation, Weight;
+        public byte Italic, Underline, StrikeOut, CharSet, OutPrecision, ClipPrecision, Quality, PitchAndFamily;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string FaceName;
+    }
     public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr data);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string name, IntPtr title);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr data);
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hwnd, EnumWindowsProc callback, IntPtr data);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder text, int count);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongW")] public static extern int GetWindowStyle(IntPtr hwnd, int index);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder text, int count);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
@@ -39,6 +46,48 @@ public static class QuickPasteProbe {
     [DllImport("gdi32.dll")] public static extern int CombineRgn(IntPtr dest, IntPtr a, IntPtr b, int mode);
     [DllImport("gdi32.dll")] public static extern int SelectClipRgn(IntPtr dc, IntPtr region);
     [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll", CharSet=CharSet.Unicode, EntryPoint="GetObjectW")] public static extern int GetFontObject(IntPtr font, int bytes, out LogFont value);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr VirtualAllocEx(IntPtr process, IntPtr address, UIntPtr bytes, uint allocation, uint protection);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool WriteProcessMemory(IntPtr process, IntPtr address, byte[] bytes, UIntPtr length, out UIntPtr written);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool ReadProcessMemory(IntPtr process, IntPtr address, byte[] bytes, UIntPtr length, out UIntPtr read);
+    [DllImport("kernel32.dll")] static extern bool VirtualFreeEx(IntPtr process, IntPtr address, UIntPtr size, uint type);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static LogFont ReadFont(IntPtr window) {
+        LogFont font;
+        if (GetFontObject(SendMessage(window, 0x31, IntPtr.Zero, IntPtr.Zero), Marshal.SizeOf(typeof(LogFont)), out font) == 0)
+            throw new InvalidOperationException("Cannot read the test control's font");
+        return font;
+    }
+    public static string WindowClass(IntPtr window) {
+        var text = new System.Text.StringBuilder(128);
+        GetClassName(window, text, text.Capacity);
+        return text.ToString();
+    }
+    public static Rect TreeTextRect(IntPtr tree, IntPtr item, uint expectedProcessId) {
+        // TVM_GETITEMRECT is above WM_USER, so Windows does not marshal its RECT.
+        // Allocate only this 16-byte query buffer in the isolated test process.
+        uint owner;
+        GetWindowThreadProcessId(tree, out owner);
+        if (owner != expectedProcessId) throw new InvalidOperationException("Unexpected test tree owner");
+        IntPtr process = OpenProcess(0x38, false, owner), buffer = IntPtr.Zero;
+        if (process == IntPtr.Zero) throw new InvalidOperationException("Cannot open the test process");
+        try {
+            buffer = VirtualAllocEx(process, IntPtr.Zero, (UIntPtr)16, 0x3000, 4);
+            byte[] bytes = new byte[16];
+            Array.Copy(BitConverter.GetBytes(item.ToInt64()), bytes, IntPtr.Size);
+            UIntPtr transferred;
+            if (buffer == IntPtr.Zero || !WriteProcessMemory(process, buffer, bytes, (UIntPtr)16, out transferred) || transferred.ToUInt64() != 16 ||
+                SendMessage(tree, 0x1104, (IntPtr)1, buffer) == IntPtr.Zero ||
+                !ReadProcessMemory(process, buffer, bytes, (UIntPtr)16, out transferred) || transferred.ToUInt64() != 16)
+                throw new InvalidOperationException("Cannot read the test tree's item rectangle");
+            return new Rect { Left=BitConverter.ToInt32(bytes, 0), Top=BitConverter.ToInt32(bytes, 4),
+                Right=BitConverter.ToInt32(bytes, 8), Bottom=BitConverter.ToInt32(bytes, 12) };
+        } finally {
+            if (buffer != IntPtr.Zero) VirtualFreeEx(process, buffer, UIntPtr.Zero, 0x8000);
+            CloseHandle(process);
+        }
+    }
     public static IntPtr[] ProcessWindows(uint processId) {
         var windows = new System.Collections.Generic.List<IntPtr>();
         EnumWindows((hwnd, data) => { uint owner; GetWindowThreadProcessId(hwnd, out owner); if (owner == processId && IsWindowVisible(hwnd)) windows.Add(hwnd); return true; }, IntPtr.Zero);
@@ -238,6 +287,141 @@ function Test-AdvancedLocalization([IntPtr]$Popup, [int]$ProcessId) {
     }
 }
 
+function Test-ResizeSequence([IntPtr]$Window, [IntPtr]$List, [int]$Radius) {
+    if (([QuickPasteProbe]::GetWindowStyle($Window, -16) -band 0x02000000) -eq 0 -or
+        ([QuickPasteProbe]::SendMessage($List, 0x1037, 0, 0).ToInt64() -band 0x10000) -eq 0) {
+        throw 'Expected clipped child painting and buffered list rendering'
+    }
+    for ($frame = 0; $frame -lt 40; ++$frame) {
+        $offset = if ($frame -lt 20) { $frame } else { 39 - $frame }
+        if (-not [QuickPasteProbe]::MoveWindow($Window, 10, 10, (340 + 4 * $offset), (270 + 10 * $offset), $true)) {
+            throw 'Repeated resize failed'
+        }
+        Start-Sleep -Milliseconds 15
+        if ($frame -in 0, 19, 39) {
+            (Save-ProbeImage $Window "resize-frame-$frame").Dispose()
+        }
+    }
+    Test-PopupSize $Window 420 540 $Radius 'resize-final'
+    $script:probeResults.Add([ordered]@{name='resize-sequence'; moves=40; childClipping=$true; listDoubleBuffer=$true;
+        coverage='Repeated real resize and final geometry/border checks. PrintWindow forces painting; captures do not prove the absence of visible flicker during physical dragging.'})
+}
+
+function Open-ProbeGroupTree([IntPtr]$Popup, [int]$ProcessId) {
+    $button = [QuickPasteProbe]::GetDlgItem($Popup, 0x205)
+    [void][QuickPasteProbe]::PostMessage($button, 0xF5, 0, 0) # BM_CLICK
+    $limit = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        Start-Sleep -Milliseconds 100
+        $trees = @([QuickPasteProbe]::ProcessWindows($ProcessId) | Where-Object { [QuickPasteProbe]::WindowClass($_) -eq 'SysTreeView32' })
+        if ([DateTime]::UtcNow -gt $limit) { throw 'Group popup did not open' }
+    } until ($trees.Count -eq 1)
+    return $trees[0]
+}
+
+function Test-GroupPanel([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [int]$Radius, [string]$Name) {
+    $tree = Open-ProbeGroupTree $Popup $ProcessId
+    $actual = [QuickPasteProbe]::CreateRectRgn(0, 0, 0, 0)
+    $expected = [IntPtr]::Zero
+    try {
+        $bounds = Get-ProbeRect $tree
+        $dpi = [QuickPasteProbe]::GetDpiForWindow($tree)
+        $radiusPixels = [int][math]::Floor($Radius * $dpi / 96 + 0.5)
+        $expected = [QuickPasteProbe]::CreateRoundRectRgn(0, 0, $bounds.Right - $bounds.Left + 1, $bounds.Bottom - $bounds.Top + 1, 2 * $radiusPixels, 2 * $radiusPixels)
+        $regionType = [QuickPasteProbe]::GetWindowRgn($tree, $actual)
+        if (($radiusPixels -eq 0 -and $regionType -ne 0) -or
+            ($radiusPixels -gt 0 -and ($regionType -ne 3 -or -not [QuickPasteProbe]::EqualRgn($actual, $expected)))) {
+            throw 'Group popup does not follow the configured corner radius'
+        }
+        $listFont = [QuickPasteProbe]::ReadFont($List)
+        $treeFont = [QuickPasteProbe]::ReadFont($tree)
+        foreach ($field in 'Height','Width','Escapement','Orientation','Weight','Italic','Underline','StrikeOut','CharSet','OutPrecision','ClipPrecision','Quality','PitchAndFamily','FaceName') {
+            if ($listFont.$field -ne $treeFont.$field) { throw "Group font differs from list font: $field" }
+        }
+        if ($Name -eq 'custom-font' -and ($treeFont.FaceName -ne 'Consolas' -or $treeFont.Weight -ne 500 -or
+            $treeFont.Height -ne -[int][math]::Floor(20 * $dpi / 96 + 0.5))) {
+            throw 'The configured custom list font was not loaded'
+        }
+        $style = [QuickPasteProbe]::GetWindowStyle($tree, -16)
+        $extended = [QuickPasteProbe]::SendMessage($tree, 0x112D, 0, 0).ToInt64() # TVM_GETEXTENDEDSTYLE
+        $rowHeight = [QuickPasteProbe]::SendMessage($tree, 0x111C, 0, 0).ToInt32() # TVM_GETITEMHEIGHT
+        $indent = [QuickPasteProbe]::SendMessage($tree, 0x1106, 0, 0).ToInt32() # TVM_GETINDENT
+        if (($style -band 2) -ne 0 -or ($extended -band 4) -eq 0 -or $rowHeight -lt [int](30 * $dpi / 96) -or $indent -lt [int](24 * $dpi / 96)) {
+            throw 'Group hierarchy has legacy lines, missing buffering or undersized spacing'
+        }
+        if ([QuickPasteProbe]::SendMessage($tree, 0x1105, 0, 0).ToInt32() -ne 4) { throw 'Expected three synthetic groups and the no-group root' } # TVM_GETCOUNT
+        $root = [QuickPasteProbe]::SendMessage($tree, 0x110A, 0, 0) # TVGN_ROOT
+        $project = [QuickPasteProbe]::SendMessage($tree, 0x110A, 4, $root) # TVGN_CHILD
+        [void][QuickPasteProbe]::SendMessage($tree, 0x110B, 9, $project) # TVGN_CARET
+        [void][QuickPasteProbe]::SendMessage($tree, 0x1102, 1, $project) # TVE_COLLAPSE
+        $itemRect = [QuickPasteProbe]::TreeTextRect($tree, $project, $ProcessId)
+        # HIMAGELIST is process-local: never pass the target's handle to comctl32 here.
+        # The folder glyph ranges from 20 to 28 logical pixels. Aim at the
+        # center of the enlarged chevron target using the middle of that range.
+        $x = [math]::Max(0, $itemRect.Left - [int][math]::Floor(34 * $dpi / 96 + 0.5) - [int]($indent / 2))
+        $y = [int](($itemRect.Top + $itemRect.Bottom) / 2)
+        $point = [IntPtr](($y -shl 16) -bor ($x -band 0xFFFF))
+        [void][QuickPasteProbe]::SendMessage($tree, 0x201, 1, $point) # WM_LBUTTONDOWN in enlarged chevron target
+        [void][QuickPasteProbe]::SendMessage($tree, 0x202, 0, $point)
+        if (([QuickPasteProbe]::SendMessage($tree, 0x1127, $project, 0x20).ToInt32() -band 0x20) -eq 0) { throw 'Group chevron click did not expand' } # TVM_GETITEMSTATE
+        $image = Save-ProbeImage $tree "groups-$Name-expanded" $(if ($radiusPixels -gt 0) { $actual } else { [IntPtr]::Zero })
+        $borderChecked = 0
+        try {
+            if ($radiusPixels -gt 0) {
+                $width, $height = $image.Width, $image.Height
+                $border = [int][math]::Floor(2 * $dpi / 96 + 0.5)
+                $innerRadius = [math]::Max(0, $radiusPixels - $border)
+                $inner = [QuickPasteProbe]::CreateRoundRectRgn($border, $border, $width - $border + 1, $height - $border + 1, 2 * $innerRadius, 2 * $innerRadius)
+                try {
+                    $locked = $image.LockBits([Drawing.Rectangle]::new(0, 0, $width, $height), [Drawing.Imaging.ImageLockMode]::ReadOnly, $image.PixelFormat)
+                    try {
+                        $pixels = [byte[]]::new($locked.Stride * $height)
+                        [Runtime.InteropServices.Marshal]::Copy($locked.Scan0, $pixels, 0, $pixels.Length)
+                        $borderChecked, $mismatches = [QuickPasteProbe]::CheckBorder($pixels, $locked.Stride, $width, $height, $radiusPixels, $actual, $inner)
+                    } finally { $image.UnlockBits($locked) }
+                    if ($borderChecked -eq 0 -or $mismatches -gt 0) { throw "Discontinuous group popup border for $($Name): $mismatches of $borderChecked pixels differ" }
+                } finally { [void][QuickPasteProbe]::DeleteObject($inner) }
+            }
+        } finally { $image.Dispose() }
+        [void][QuickPasteProbe]::SendMessage($tree, 0x100, 0x25, 0) # VK_LEFT collapses selected project
+        if (([QuickPasteProbe]::SendMessage($tree, 0x1127, $project, 0x20).ToInt32() -band 0x20) -ne 0) { throw 'Keyboard left did not collapse the group' }
+        (Save-ProbeImage $tree "groups-$Name-collapsed" $(if ($radiusPixels -gt 0) { $actual } else { [IntPtr]::Zero })).Dispose()
+        [void][QuickPasteProbe]::SendMessage($tree, 0x100, 0x27, 0) # VK_RIGHT expands selected project
+        if (([QuickPasteProbe]::SendMessage($tree, 0x1127, $project, 0x20).ToInt32() -band 0x20) -eq 0) { throw 'Keyboard right did not expand the group' }
+        $design = [QuickPasteProbe]::SendMessage($tree, 0x110A, 4, $project)
+        $pending = [QuickPasteProbe]::SendMessage($tree, 0x110A, 4, $design)
+        if ($design -eq [IntPtr]::Zero -or $pending -eq [IntPtr]::Zero) { throw 'Nested groups are missing' }
+        [void][QuickPasteProbe]::SendMessage($tree, 0x1102, 2, $design) # TVE_EXPAND
+        [void][QuickPasteProbe]::SendMessage($tree, 0x110B, 9, $pending)
+        (Save-ProbeImage $tree "groups-$Name-nested" $(if ($radiusPixels -gt 0) { $actual } else { [IntPtr]::Zero })).Dispose()
+        [void][QuickPasteProbe]::PostMessage($tree, 0x100, 0x0D, 0) # VK_RETURN enters nested group
+        $limit = [DateTime]::UtcNow.AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 100
+            $count = [QuickPasteProbe]::SendMessage($List, 0x1004, 0, 0).ToInt32()
+            if ([DateTime]::UtcNow -gt $limit) { throw 'Nested group selection did not show its one synthetic clip' }
+        } until (-not [QuickPasteProbe]::IsWindowVisible($tree) -and $count -eq 1)
+        $tree = Open-ProbeGroupTree $Popup $ProcessId
+        $root = [QuickPasteProbe]::SendMessage($tree, 0x110A, 0, 0)
+        [void][QuickPasteProbe]::SendMessage($tree, 0x110B, 9, $root)
+        [void][QuickPasteProbe]::PostMessage($tree, 0x100, 0x0D, 0)
+        $limit = [DateTime]::UtcNow.AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 100
+            $count = [QuickPasteProbe]::SendMessage($List, 0x1004, 0, 0).ToInt32()
+            if ([DateTime]::UtcNow -gt $limit) { throw 'Returning from the group did not restore the main list' }
+        } until (-not [QuickPasteProbe]::IsWindowVisible($tree) -and $count -eq 11)
+        $script:probeResults.Add([ordered]@{name="groups-$Name"; actualDpi=$dpi; radiusPixels=$radiusPixels;
+            font=$treeFont; followsListFont=$true; borderPixelsChecked=$borderChecked; rowHeight=$rowHeight; indent=$indent; hierarchyLines=$false; doubleBuffer=$true;
+            folderGlyphs='Captured for visual inspection; no cross-process image-list handle is dereferenced';
+            mouseExpand=$true; keyboardCollapseExpand=$true; enteredNestedGroup=$true; restoredMainList=$true})
+    } finally {
+        [void][QuickPasteProbe]::DeleteObject($actual)
+        if ($expected -ne [IntPtr]::Zero) { [void][QuickPasteProbe]::DeleteObject($expected) }
+        if ([QuickPasteProbe]::IsWindowVisible($tree)) { [void][QuickPasteProbe]::PostMessage($tree, 0x100, 0x1B, 0) }
+    }
+}
+
 function Test-QuickPaste([string]$Name, [int]$Radius, [string[]]$Options) {
     $dir = Join-Path $env:RUNNER_TEMP ("ditto-" + [guid]::NewGuid())
     Copy-Item -LiteralPath 'dist/Ditto' -Destination $dir -Recurse
@@ -247,7 +431,7 @@ function Test-QuickPaste([string]$Name, [int]$Radius, [string[]]$Options) {
     if (!(Test-Path -LiteralPath "$dir/portable") -or (Test-Path -LiteralPath $db)) { throw 'Expected a clean portable copy' }
     @('[Ditto]', 'ConnectedToClipboard=0', 'EnsureConnected2=0', 'DittoHotKey=0', 'AllowFriends=0',
       'DisableRecieve=1', 'CheckForUpdates=0', 'ShowStartupMessage=0', 'DoNotHideOnDeactivate=1',
-      'LanguageFile=Chinese Simplified', 'DrawThumbnail=0') + $Options | Set-Content -LiteralPath $settings -Encoding Unicode
+      'LanguageFile=Chinese Simplified', 'DrawThumbnail=0', 'ShowAllClipsInMainList=1', 'ShowGroupsInMainList=0') + $Options | Set-Content -LiteralPath $settings -Encoding Unicode
     Write-Host "Starting isolated test for $Name"
     $app = Start-Process $exe -ArgumentList '/Disconnect' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
     try {
@@ -266,6 +450,11 @@ with sqlite3.connect(sys.argv[1]) as db:
                               'Release checklist', 'Keyboard shortcuts', 'More clips']):
         db.execute('''INSERT INTO Main (mText,lDate,bIsGroup,lParentID,clipOrder,stickyClipOrder,lastPasteDate)
                       VALUES (?,?,0,-1,?,-2147483647,?)''', (text, int(time.time()), 11-i, int(time.time()) if i==2 else 0))
+    for group_id, text, parent_id in [(1001, '项目资料', -1), (1002, 'Design notes', 1001), (1003, '待处理', 1002)]:
+        db.execute('''INSERT INTO Main (lID,mText,lDate,bIsGroup,lParentID,clipOrder,stickyClipOrder)
+                      VALUES (?,?,?,1,?,0,-2147483647)''', (group_id, text, int(time.time()), parent_id))
+    moved = db.execute('UPDATE Main SET lParentID=1003 WHERE mText=? AND bIsGroup=0', ('More clips',))
+    assert moved.rowcount == 1
 '@ | python - $db
         if ($LASTEXITCODE -ne 0) { throw 'Failed to create test rows' }
         Start-Process $exe -ArgumentList '/Open' -WorkingDirectory $dir -WindowStyle Hidden -Wait
@@ -287,7 +476,12 @@ with sqlite3.connect(sys.argv[1]) as db:
         $rows = [QuickPasteProbe]::SendMessage($list, 0x1028, 0, 0).ToInt32()
         if ($rows -le 0) { throw "No complete rows visible for $Name" }
         Write-Host "$Name fits $rows full rows"
-        if ($Name -eq 'default') { Test-AdvancedLocalization $wnd $app.Id }
+        if ($Name -eq 'default') {
+            Test-ResizeSequence $wnd $list $Radius
+            Test-AdvancedLocalization $wnd $app.Id
+            Start-Sleep -Milliseconds 300
+        }
+        if ($Name -in 'default', 'square', 'custom-font') { Test-GroupPanel $wnd $list $app.Id $Radius $Name }
         return $rows
     } finally {
         if (!$app.HasExited) {
@@ -311,6 +505,7 @@ try {
     [void](Test-QuickPaste 'caption-bottom' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=2'))
     [void](Test-QuickPaste 'caption-left' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=3'))
     [void](Test-QuickPaste 'caption-top-native-scrollbar' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=4', 'UseModernScrollBar=0', 'ShowScrollBar=1'))
+    [void](Test-QuickPaste 'custom-font' 12 @('[DisplayFont6]', 'FaceName=Consolas', 'Height=-20', 'Weight=500', 'CharSet=1', 'Quality=5'))
 } finally {
     [ordered]@{environment='Isolated GitHub-hosted Windows'; dpiCoverage='Actual runner DPI only; no fabricated WM_DPICHANGED. Real high-DPI startup and monitor migration require physical-machine testing.';
         checks=$script:probeResults} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath 'checks/window-checks.json' -Encoding utf8

@@ -25,6 +25,7 @@
 #include "QPasteWnd.h"
 #include "SendMail.h"
 #include <algorithm>
+#include <vector>
 #include <signal.h>
 #include "CreateQRCodeImage.h"
 #include "QRCodeViewer.h"
@@ -406,6 +407,9 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 		return -1;
 	}
 
+	// Keep parent background erasure outside the buffered child controls.
+	ModifyStyle(0, WS_CLIPCHILDREN);
+
 	HICON b = (HICON)LoadImage(AfxGetInstanceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON, 64, 64, LR_SHARED);
 	SetIcon(b, TRUE);
 
@@ -485,7 +489,7 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	m_ShowGroupsFolderBottom.SetWindowPos(&m_search, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
 
 	//LVS_EX_FLATSB
-	m_lstHeader.SetExtendedStyle(LVS_EX_FULLROWSELECT | LVS_EX_HEADERDRAGDROP);
+	m_lstHeader.SetExtendedStyle(LVS_EX_FULLROWSELECT | LVS_EX_HEADERDRAGDROP | LVS_EX_DOUBLEBUFFER);
 
 	// Create the columns
 	if (m_lstHeader.InsertColumn(0, _T(""), LVCFMT_LEFT, 2500, 0) != 0)
@@ -676,7 +680,7 @@ void CQPasteWnd::UpdateWindowCorners()
 	// so a nested resize cannot reapply the same region. A null region restores square corners.
 	m_cornerRegionSize = window.Size();
 	m_cornerRegionRadius = radius;
-	if (SetWindowRgn((HRGN)corners.GetSafeHandle(), IsWindowVisible()))
+	if (SetWindowRgn((HRGN)corners.GetSafeHandle(), FALSE))
 	{
 		if (radius > 0)
 			corners.Detach(); // Windows now owns the region.
@@ -705,7 +709,10 @@ void CQPasteWnd::UpdateControlRegions()
 		const bool clipList = child->GetSafeHwnd() == m_lstHeader.GetSafeHwnd() && hideNativeScrollbar;
 		if (m_DittoWindow.m_cornerRadius == 0 && !clipList)
 		{
-			child->SetWindowRgn(NULL, TRUE);
+			CRgn existing;
+			existing.CreateRectRgn(0, 0, 0, 0);
+			if (child->GetWindowRgn(existing) != ERROR)
+				child->SetWindowRgn(NULL, FALSE);
 			continue;
 		}
 
@@ -732,7 +739,13 @@ void CQPasteWnd::UpdateControlRegions()
 				max(0, client.Height() - m_DittoWindow.m_dpi.Scale(33) - origin.y));
 			region.CombineRgn(&region, &visibleList, RGN_AND);
 		}
-		if (child->SetWindowRgn((HRGN)region.GetSafeHandle(), TRUE))
+		// Most controls remain rectangular and unchanged during a resize. Avoid
+		// recalculating their nonclient area or forcing a synchronous repaint.
+		CRgn existing;
+		existing.CreateRectRgn(0, 0, 0, 0);
+		if (child->GetWindowRgn(existing) != ERROR && existing.EqualRgn(&region))
+			continue;
+		if (child->SetWindowRgn((HRGN)region.GetSafeHandle(), FALSE))
 			region.Detach(); // A successful SetWindowRgn transfers ownership to Windows.
 	}
 }
@@ -748,12 +761,25 @@ void CQPasteWnd::OnSize(UINT nType, int cx, int cy)
 
 	m_popupMsg.Hide();
 
-	UpdateWindowCorners();
 	MoveControls();
 }
 
 void CQPasteWnd::MoveControls()
 {
+	// SetWindowRgn sends position messages synchronously. Finish one layout
+	// before processing another, then let Windows paint the completed result.
+	if (m_movingControls)
+		return;
+	m_movingControls = true;
+	UpdateWindowCorners();
+
+	struct ControlLayout { CWnd* control; CRect bounds; };
+	std::vector<ControlLayout> controls;
+	auto placeControl = [&controls](CWnd& control, int x, int y, int width, int height)
+	{
+		controls.push_back({ &control, CRect(x, y, x + max(0, width), y + max(0, height)) });
+	};
+
 	CRect crRect;
 	GetClientRect(crRect);
 	int cx = crRect.Width();
@@ -767,8 +793,8 @@ void CQPasteWnd::MoveControls()
 		m_stGroup.ShowWindow(SW_SHOW);
 		m_BackButton.ShowWindow(SW_SHOW);
 
-		m_BackButton.MoveWindow(m_DittoWindow.m_dpi.Scale(2), m_DittoWindow.m_dpi.Scale(2), m_DittoWindow.m_dpi.Scale(16), m_DittoWindow.m_dpi.Scale(16));
-		m_stGroup.MoveWindow(m_DittoWindow.m_dpi.Scale(24), m_DittoWindow.m_dpi.Scale(2), cx - m_DittoWindow.m_dpi.Scale(20), m_DittoWindow.m_dpi.Scale(16));
+		placeControl(m_BackButton, m_DittoWindow.m_dpi.Scale(2), m_DittoWindow.m_dpi.Scale(2), m_DittoWindow.m_dpi.Scale(16), m_DittoWindow.m_dpi.Scale(16));
+		placeControl(m_stGroup, m_DittoWindow.m_dpi.Scale(24), m_DittoWindow.m_dpi.Scale(2), cx - m_DittoWindow.m_dpi.Scale(20), m_DittoWindow.m_dpi.Scale(16));
 
 		topOfListBox = m_DittoWindow.m_dpi.Scale(20);
 	}
@@ -808,44 +834,20 @@ void CQPasteWnd::MoveControls()
 		m_modernScrollBarHorz.ShowWindow(SW_HIDE);
 
 		auto border = m_DittoWindow.m_dpi.Scale(10);
-		m_noSearchResultsStatic.MoveWindow(border, topOfListBox + border, cx - border, cy - listBoxBottomOffset - topOfListBox + 1 - border);
+		placeControl(m_noSearchResultsStatic, border, topOfListBox + border, cx - border, cy - listBoxBottomOffset - topOfListBox + 1 - border);
 	}
 	else
 	{
 		m_lstHeader.ShowWindow(SW_SHOW);
 		m_noSearchResultsStatic.ShowWindow(SW_HIDE);
 
-		m_lstHeader.MoveWindow(0, topOfListBox, cx + extraSize, cy - listBoxBottomOffset - topOfListBox + extraSize + 1);
-		
-		// Update modern scrollbar position and visibility (only if enabled)
-		if (CGetSetOptions::m_useModernScrollBar)
-		{
-			if (CGetSetOptions::m_showScrollBar)
-			{
-				m_modernScrollBar.UpdateScrollBar();
-				m_modernScrollBar.Show(false);
-				m_modernScrollBarHorz.UpdateScrollBar();
-				m_modernScrollBarHorz.Show(false);
-			}
-			else
-			{
-				m_modernScrollBar.UpdateScrollBar();
-				m_modernScrollBar.Hide(false);
-				m_modernScrollBarHorz.UpdateScrollBar();
-				m_modernScrollBarHorz.Hide(false);
-			}
-		}
-		else
-		{
-			m_modernScrollBar.Hide(false);
-			m_modernScrollBarHorz.Hide(false);
-		}
+		placeControl(m_lstHeader, 0, topOfListBox, cx + extraSize, cy - listBoxBottomOffset - topOfListBox + extraSize + 1);
 	}
-	m_search.MoveWindow(m_DittoWindow.m_dpi.Scale(34), cy - m_DittoWindow.m_dpi.Scale(searchRowStart - 5), cx - m_DittoWindow.m_dpi.Scale(70), m_DittoWindow.m_dpi.Scale(25));
+	placeControl(m_search, m_DittoWindow.m_dpi.Scale(34), cy - m_DittoWindow.m_dpi.Scale(searchRowStart - 5), cx - m_DittoWindow.m_dpi.Scale(70), m_DittoWindow.m_dpi.Scale(25));
 
-	m_systemMenu.MoveWindow(cx - m_DittoWindow.m_dpi.Scale(30), cy - m_DittoWindow.m_dpi.Scale(28), m_DittoWindow.m_dpi.Scale(24), m_DittoWindow.m_dpi.Scale(24));
+	placeControl(m_systemMenu, cx - m_DittoWindow.m_dpi.Scale(30), cy - m_DittoWindow.m_dpi.Scale(28), m_DittoWindow.m_dpi.Scale(24), m_DittoWindow.m_dpi.Scale(24));
 
-	m_ShowGroupsFolderBottom.MoveWindow(m_DittoWindow.m_dpi.Scale(4), cy - m_DittoWindow.m_dpi.Scale(28), m_DittoWindow.m_dpi.Scale(24), m_DittoWindow.m_dpi.Scale(24));
+	placeControl(m_ShowGroupsFolderBottom, m_DittoWindow.m_dpi.Scale(4), cy - m_DittoWindow.m_dpi.Scale(28), m_DittoWindow.m_dpi.Scale(24), m_DittoWindow.m_dpi.Scale(24));
 
 	/*if (CGetSetOptions::m_bShowPersistent &&
 		CGetSetOptions::m_bShowAlwaysOnTopWarning)
@@ -857,7 +859,58 @@ void CQPasteWnd::MoveControls()
 	{
 		m_alwaysOnToWarningStatic.ShowWindow(SW_HIDE);
 	}
+	HDWP deferred = BeginDeferWindowPos(static_cast<int>(controls.size()));
+	for (const auto& control : controls)
+	{
+		if (deferred == NULL)
+			break;
+		const CRect& r = control.bounds;
+		deferred = DeferWindowPos(deferred, control.control->GetSafeHwnd(), NULL,
+			r.left, r.top, r.Width(), r.Height(), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+	}
+	const bool positioned = deferred != NULL && EndDeferWindowPos(deferred);
+	if (!positioned)
+	{
+		// A failed batch discards earlier requests; apply all of them on fallback.
+		for (const auto& control : controls)
+		{
+			const CRect& r = control.bounds;
+			control.control->SetWindowPos(NULL, r.left, r.top, r.Width(), r.Height(),
+				SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+		}
+	}
+
+	if (!m_noSearchResults || (m_strSearch.IsEmpty() && !m_bShowStarredClips))
+	{
+		// Update modern scrollbar position and visibility (only if enabled)
+		if (CGetSetOptions::m_useModernScrollBar)
+		{
+			if (CGetSetOptions::m_showScrollBar)
+			{
+				m_modernScrollBar.UpdateScrollBar(false);
+				m_modernScrollBar.Show(false);
+				m_modernScrollBarHorz.UpdateScrollBar(false);
+				m_modernScrollBarHorz.Show(false);
+			}
+			else
+			{
+				m_modernScrollBar.UpdateScrollBar(false);
+				m_modernScrollBar.Hide(false);
+				m_modernScrollBarHorz.UpdateScrollBar(false);
+				m_modernScrollBarHorz.Hide(false);
+			}
+		}
+		else
+		{
+			m_modernScrollBar.Hide(false);
+			m_modernScrollBarHorz.Hide(false);
+		}
+	}
 	UpdateControlRegions();
+	m_movingControls = false;
+	// WS_CLIPCHILDREN protects the list while the parent clears exposed areas.
+	// The list's double buffer includes its background and owner-drawn rows.
+	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
 void CQPasteWnd::OnSetFocus(CWnd* pOldWnd)
@@ -2292,7 +2345,7 @@ void CQPasteWnd::UpdateFont()
 	m_search.SetFont(&m_SearchFont);
 	m_search.SetPromptFont(m_SearchFont);
 
-	m_GroupTree.SetFont(&m_SearchFont);
+	m_GroupTree.SetQuickPasteFont(lf, m_DittoWindow.m_dpi.GetDPI());
 
 	m_groupFont.DeleteObject();
 	m_groupFont.CreateFont(-m_DittoWindow.m_dpi.Scale(12), 0, 0, 0, 400, 0, 1, 0, DEFAULT_CHARSET, 3, 2, 1, 34, _T("Segoe UI"));
@@ -2773,8 +2826,7 @@ void CQPasteWnd::OnMenuQuickoptionsFont()
 	if (dlg.DoModal() == IDOK)
 	{
 		CGetSetOptions::SetFont(*dlg.m_cf.lpLogFont);
-		(*dlg.m_cf.lpLogFont).lfHeight = m_DittoWindow.m_dpi.Scale((*dlg.m_cf.lpLogFont).lfHeight);
-		m_lstHeader.SetLogFont(*dlg.m_cf.lpLogFont);
+		UpdateFont();
 		this->SetLinesPerRow(CGetSetOptions::GetLinesPerRow(), true, true);
 	}
 
@@ -6214,7 +6266,7 @@ void CQPasteWnd::OnShowGroupsBottom()
 	m_lstHeader.GetWindowRect(crList);
 	GetWindowRect(crWindow);
 
-	CRect cr(crWindow.left, crWindow.bottom, crWindow.left + crWindow.Width(), crWindow.bottom + 200);
+	CRect cr(crWindow.left, crWindow.bottom, crWindow.left + crWindow.Width(), crWindow.bottom + m_DittoWindow.m_dpi.Scale(200));
 
 	EnsureWindowVisible(&cr);
 

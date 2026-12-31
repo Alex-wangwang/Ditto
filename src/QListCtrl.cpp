@@ -2026,8 +2026,9 @@ void CQListCtrl::SetLogFont(LOGFONT& font)
 	m_boldFont.DeleteObject();
 
 	m_Font.CreateFontIndirect(&font);
-	font.lfWeight = 600;
-	m_boldFont.CreateFontIndirect(&font);
+	LOGFONT boldFont = font;
+	boldFont.lfWeight = 600;
+	m_boldFont.CreateFontIndirect(&boldFont);
 
 	UpdateHotKeyFont();
 	SetFont(&m_Font);
