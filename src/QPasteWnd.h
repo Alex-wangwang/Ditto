@@ -349,6 +349,7 @@ public:
 
 private:
 	void UpdateWindowCorners();
+	void UpdateControlRegions();
 	CSize m_cornerRegionSize{ 0, 0 };
 	int m_cornerRegionRadius = -1;
 

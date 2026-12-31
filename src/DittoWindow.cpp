@@ -6,7 +6,7 @@
 
 CDittoWindow::CDittoWindow(void)
 {
-	m_captionBorderWidth = m_dpi.Scale(25);
+	m_captionBorderWidth = m_dpi.Scale(m_captionSize);
 
 	m_borderSize = 2;
 	m_bMouseOverChevron = false;
@@ -46,6 +46,7 @@ CDittoWindow::~CDittoWindow(void)
 void CDittoWindow::DoCreate(CWnd *pWnd)
 {
 	m_dpi.SetHwnd(pWnd->m_hWnd);
+	m_borderSize = m_dpi.Scale(2);
 	
 
 	m_VertFont.CreateFont(-m_dpi.Scale(19), 0, -900, 0, 400, FALSE, FALSE, 0, DEFAULT_CHARSET,
@@ -233,6 +234,40 @@ int CDittoWindow::IndexToPos(int index, bool horizontal)
 	return 0;
 }
 
+bool CDittoWindow::CreateWindowRegion(CRgn &region, CSize size, int inset) const
+{
+	if (size.cx <= 2 * inset || size.cy <= 2 * inset)
+		return region.CreateRectRgn(0, 0, 0, 0) != FALSE;
+
+	const int radius = max(0, m_cornerRadius - inset);
+	if (radius == 0)
+		return region.CreateRectRgn(inset, inset, size.cx - inset, size.cy - inset) != FALSE;
+
+	// Match the outer window region's exclusive bottom/right coordinates.
+	return region.CreateRoundRectRgn(inset, inset, size.cx - inset + 1, size.cy - inset + 1,
+		2 * radius, 2 * radius) != FALSE;
+}
+
+void CDittoWindow::DrawWindowBorder(CDC &dc, CWnd *pWnd, bool clientCoordinates)
+{
+	CRect window;
+	pWnd->GetWindowRect(window);
+	CRgn outer, inner;
+	if (!CreateWindowRegion(outer, window.Size()) ||
+		!CreateWindowRegion(inner, window.Size(), m_borderSize))
+		return;
+
+	outer.CombineRgn(&outer, &inner, RGN_DIFF);
+	if (clientCoordinates)
+	{
+		CPoint origin(0, 0);
+		pWnd->ClientToScreen(&origin);
+		outer.OffsetRgn(window.left - origin.x, window.top - origin.y);
+	}
+	CBrush brush(m_border);
+	dc.FillRgn(&outer, &brush);
+}
+
 void CDittoWindow::DoNcPaint(CWnd *pWnd)
 {
 	CWindowDC dc(pWnd);
@@ -250,14 +285,16 @@ void CDittoWindow::DoNcPaint(CWnd *pWnd)
 	// Draw the window border
 	CRect rcBorder(0, 0, lWidth, rcFrame.Height());
 
-	int border = m_dpi.Scale(2);
+	int border = m_borderSize;
 	int widthHeight = m_dpi.Scale(16);
 
-	for (int x = 0; x < border; x++)
+	const int savedDC = dc.SaveDC();
+	CRgn interior;
+	if (m_cornerRadius > 0 && CreateWindowRegion(interior, rcBorder.Size(), border))
 	{
-		dc.Draw3dRect(rcBorder, m_border, m_border);
-		rcBorder.DeflateRect(1, 1, 1, 1);
+		dc.SelectClipRgn(&interior, RGN_AND);
 	}
+	rcBorder.DeflateRect(border, border);
 
 	int iconArea = 0;
 	int index = 0;
@@ -458,6 +495,8 @@ void CDittoWindow::DoNcPaint(CWnd *pWnd)
 	DrawCloseBtn(dc, pWnd);
 	DrawMaximizeBtn(dc, pWnd);
 	DrawMinimizeBtn(dc, pWnd);
+	dc.RestoreDC(savedDC);
+	DrawWindowBorder(dc, pWnd, false);
 }
 
 void CDittoWindow::DrawChevronBtn(CWindowDC &dc, CWnd *pWnd)
@@ -731,7 +770,8 @@ void CDittoWindow::SetCaptionOn(CWnd *pWnd, int nPos, bool bOnstartup, int capti
 	m_captionPosition = nPos;
 
 	int oldWidth = m_captionBorderWidth;
-	m_captionBorderWidth = m_dpi.Scale(captionSize);	
+	m_captionSize = captionSize;
+	m_captionBorderWidth = m_dpi.Scale(m_captionSize);
 		
 	if(!bOnstartup)
 	{
@@ -884,7 +924,7 @@ void CDittoWindow::OnDpiChanged(CWnd *pParent, int dpi)
 {
 	m_dpi.Update(dpi);
 
-	m_captionBorderWidth = m_dpi.Scale(25);
+	m_captionBorderWidth = m_dpi.Scale(m_captionSize);
 	m_borderSize = m_dpi.Scale(2);
 
 	m_VertFont.DeleteObject();

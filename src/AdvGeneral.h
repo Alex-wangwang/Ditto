@@ -22,6 +22,8 @@ protected:
 
 	void AddTrueFalse(CMFCPropertyGridProperty * pGroupTest, CString desc, BOOL value, int settingId);
 	void Search(bool fromSelection);
+	void LocalizeProperties();
+	CMap<CMFCPropertyGridProperty*, CMFCPropertyGridProperty*, CString, LPCTSTR> m_englishNames;
 
 	CEdit m_editFilter;
 

@@ -663,13 +663,13 @@ void CQPasteWnd::UpdateWindowCorners()
 
 	const int requested = m_DittoWindow.m_dpi.Scale(CGetSetOptions::m_quickPasteCornerRadius);
 	const int radius = min(requested, min(window.Width(), window.Height()) / 2);
+	m_DittoWindow.m_cornerRadius = radius;
 	if (radius == m_cornerRegionRadius && (radius == 0 || window.Size() == m_cornerRegionSize))
 		return;
 
 	// GDI excludes the last row and column and expects ellipse diameters.
 	CRgn corners;
-	if (radius > 0 && !corners.CreateRoundRectRgn(0, 0, window.Width() + 1, window.Height() + 1,
-		2 * radius, 2 * radius))
+	if (radius > 0 && !m_DittoWindow.CreateWindowRegion(corners, window.Size()))
 		return;
 
 	// SetWindowRgn sends window-position notifications synchronously. Cache first
@@ -684,6 +684,56 @@ void CQPasteWnd::UpdateWindowCorners()
 	else
 	{
 		m_cornerRegionRadius = -1;
+	}
+}
+
+void CQPasteWnd::UpdateControlRegions()
+{
+	CRect window, client;
+	GetWindowRect(window);
+	GetClientRect(client);
+	CRgn interior;
+	if (m_DittoWindow.m_cornerRadius > 0 &&
+		!m_DittoWindow.CreateWindowRegion(interior, window.Size(), m_DittoWindow.m_borderSize))
+		return;
+
+	const bool hideNativeScrollbar = CGetSetOptions::m_useModernScrollBar ||
+		(!m_showScrollBars && !CGetSetOptions::m_showScrollBar);
+
+	for (CWnd *child = GetWindow(GW_CHILD); child != NULL; child = child->GetWindow(GW_HWNDNEXT))
+	{
+		const bool clipList = child->GetSafeHwnd() == m_lstHeader.GetSafeHwnd() && hideNativeScrollbar;
+		if (m_DittoWindow.m_cornerRadius == 0 && !clipList)
+		{
+			child->SetWindowRgn(NULL, TRUE);
+			continue;
+		}
+
+		CRect bounds;
+		child->GetWindowRect(bounds);
+		CRgn region;
+		if (!region.CreateRectRgn(0, 0, max(0, bounds.Width()), max(0, bounds.Height())))
+			continue;
+		if (m_DittoWindow.m_cornerRadius > 0)
+		{
+			CRgn translated;
+			translated.CreateRectRgn(0, 0, 0, 0);
+			translated.CopyRgn(&interior);
+			translated.OffsetRgn(window.left - bounds.left, window.top - bounds.top);
+			region.CombineRgn(&region, &translated, RGN_AND);
+		}
+		if (clipList)
+		{
+			// Preserve the existing clipping of the oversized native scrollbars.
+			CPoint origin = bounds.TopLeft();
+			ScreenToClient(&origin);
+			CRgn visibleList;
+			visibleList.CreateRectRgn(0, 0, client.Width(),
+				max(0, client.Height() - m_DittoWindow.m_dpi.Scale(33) - origin.y));
+			region.CombineRgn(&region, &visibleList, RGN_AND);
+		}
+		if (child->SetWindowRgn((HRGN)region.GetSafeHandle(), TRUE))
+			region.Detach(); // A successful SetWindowRgn transfers ownership to Windows.
 	}
 }
 
@@ -747,19 +797,6 @@ void CQPasteWnd::MoveControls()
 	if (hideNativeScrollbar)
 	{
 		extraSize = m_DittoWindow.m_dpi.Scale(::GetSystemMetrics(SM_CXVSCROLL));
-
-		CRgn rgnRect;
-		CRect r;
-		m_lstHeader.GetWindowRect(&r);
-
-		rgnRect.CreateRectRgn(0, 0, cx, (cy - listBoxBottomOffset - topOfListBox) );
-
-		m_lstHeader.SetWindowRgn(rgnRect, TRUE);
-	}
-	else
-	{
-		// Clear region to show native scrollbar
-		m_lstHeader.SetWindowRgn(NULL, TRUE);
 	}
 
 	if (m_noSearchResults &&
@@ -820,6 +857,7 @@ void CQPasteWnd::MoveControls()
 	{
 		m_alwaysOnToWarningStatic.ShowWindow(SW_HIDE);
 	}
+	UpdateControlRegions();
 }
 
 void CQPasteWnd::OnSetFocus(CWnd* pOldWnd)
@@ -5624,7 +5662,9 @@ LRESULT CQPasteWnd::OnPostOptions(WPARAM wParam, LPARAM lParam)
 
 	SetCurrentTransparency();
 	UpdateWindowCorners();
+	MoveControls();
 	m_lstHeader.Invalidate(FALSE);
+	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 
 	if (CGetSetOptions::m_tooltipTimeout > 0 ||
 		CGetSetOptions::m_tooltipTimeout == -1)
@@ -6773,6 +6813,8 @@ BOOL CQPasteWnd::OnEraseBkgnd(CDC* pDC)
 	CBrush* pOld = pDC->SelectObject(&myBrush);
 	BOOL bRes = pDC->PatBlt(0, 0, rect.Width(), rect.Height(), PATCOPY);
 	pDC->SelectObject(pOld);    // restore old brush
+	if (m_DittoWindow.m_cornerRadius > 0)
+		m_DittoWindow.DrawWindowBorder(*pDC, this, true);
 	return bRes;                       // CDialog::OnEraseBkgnd(pDC);
 
 	//return TRUE;
@@ -7618,7 +7660,7 @@ LRESULT CQPasteWnd::OnDpiChanged(WPARAM wParam, LPARAM lParam)
 		EnsureWindowVisible(&r);
 	}
 
-	SetWindowPos(NULL, r.left, r.top, r.Width(), r.Height(), SWP_NOZORDER | SWP_NOACTIVATE);
+	SetWindowPos(NULL, r.left, r.top, r.Width(), r.Height(), SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 	UpdateWindowCorners();
 
 	log(StrF(_T("CQPasteWnd::OnDpiChanged dpi: %d width: %d, height: %d"), dpi, r.Width(), r.Height()));

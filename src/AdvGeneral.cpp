@@ -169,6 +169,33 @@ BOOL CAdvGeneral::OnInitDialog()
 {
 	CDialogEx::OnInitDialog();
 
+	SetWindowText(theApp.m_Language.GetString(_T("AdvancedOptionsTitle"), _T("Advanced Options")));
+	SetDlgItemText(IDC_BT_COMPACT_AND_REPAIR, theApp.m_Language.GetString(_T("AdvancedCompactRepair"), _T("Compact and Repair Database")));
+	SetDlgItemText(IDC_BUTTON_COPY_SCRIPTS, theApp.m_Language.GetString(_T("AdvancedCopyScriptsButton"), _T("On Copy Scripts")));
+	SetDlgItemText(IDC_BUTTON_PASTE_SCRIPTS, theApp.m_Language.GetString(_T("AdvancedPasteScriptsButton"), _T("On Paste Scripts")));
+	SetDlgItemText(IDC_BUTTON_COPY_SCRIPTS2, theApp.m_Language.GetString(_T("AdvancedResetClipOrder"), _T("Reset Clip Order")));
+	SetDlgItemText(IDOK, theApp.m_Language.GetString(_T("AdvancedOK"), _T("OK")));
+	SetDlgItemText(IDCANCEL, theApp.m_Language.GetString(_T("AdvancedCancel"), _T("Cancel")));
+	SetDlgItemText(IDC_BUTTON_NEXT_MATCH, theApp.m_Language.GetString(_T("AdvancedNextMatch"), _T("Next match")));
+	m_editFilter.SetCueBanner(theApp.m_Language.GetString(_T("AdvancedSearchHint"), _T("Search settings")));
+	m_propertyGrid.EnableHeaderCtrl(TRUE, theApp.m_Language.GetString(_T("AdvancedPropertyHeader"), _T("Property")), theApp.m_Language.GetString(_T("AdvancedValueHeader"), _T("Value")));
+
+	// Reserve enough space for a translated search button before recording resize positions.
+	CRect nextMatchRect;
+	GetDlgItem(IDC_BUTTON_NEXT_MATCH)->GetWindowRect(&nextMatchRect);
+	ScreenToClient(&nextMatchRect);
+	CRect nextMatchSize(0, 0, 64, 14);
+	MapDialogRect(&nextMatchSize);
+	nextMatchRect.left = nextMatchRect.right - nextMatchSize.Width();
+	GetDlgItem(IDC_BUTTON_NEXT_MATCH)->MoveWindow(nextMatchRect);
+	CRect filterRect;
+	m_editFilter.GetWindowRect(&filterRect);
+	ScreenToClient(&filterRect);
+	CRect searchGap(0, 0, 2, 0);
+	MapDialogRect(&searchGap);
+	filterRect.right = nextMatchRect.left - searchGap.Width();
+	m_editFilter.MoveWindow(filterRect);
+
 	m_propertyGrid.ModifyStyle(0, WS_CLIPCHILDREN);
 
 	HICON b = (HICON)LoadImage(AfxGetInstanceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON, 64, 64, LR_SHARED);
@@ -196,13 +223,13 @@ BOOL CAdvGeneral::OnInitDialog()
 	m_propertyGrid.SetFont(this->GetFont());	
 
 	auto cornerRadius = new CMFCPropertyGridProperty(
-		theApp.m_Language.GetString(_T("QuickPasteCornerRadius"), _T("Quick Paste corner radius (0-24 logical pixels, 0 = square)")),
+		_T("Quick Paste corner radius (0-24 logical pixels, 0 = square)"),
 		(long)CGetSetOptions::GetQuickPasteCornerRadius(), _T(""), SETTING_QUICK_PASTE_CORNER_RADIUS);
 	cornerRadius->EnableSpinControl(TRUE, 0, CGetSetOptions::MaxQuickPasteCornerRadius);
 	pGroupTest->AddSubItem(cornerRadius);
 
 	auto hotKeyFontSize = new CMFCPropertyGridProperty(
-		theApp.m_Language.GetString(_T("FirstTenHotKeysFontSize"), _T("First ten hot keys font size (5-24 pt)")),
+		_T("First ten hot keys font size (5-24 pt)"),
 		(long)CGetSetOptions::GetFirstTenHotKeysFontSize(), _T(""), SETTING_FIRST_TEN_HOTKEYS_FONT_SIZE);
 	hotKeyFontSize->EnableSpinControl(TRUE, CGetSetOptions::MinHotKeyFontSize, CGetSetOptions::MaxHotKeyFontSize);
 	pGroupTest->AddSubItem(hotKeyFontSize);
@@ -231,7 +258,7 @@ BOOL CAdvGeneral::OnInitDialog()
 	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("Default copy string"), CGetSetOptions::GetDefaultCopyString(), _T(""), SETTING_DEFAULT_COPY_STRING));
 	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("Default cut string"), CGetSetOptions::GetDefaultCutString(), _T(""), SETTING_DEFAULT_CUT_STRING));
 	
-	static TCHAR BASED_CODE szDiffFilter[] = _T("Diff Applications(*.exe)|*.exe||");
+	CString szDiffFilter = theApp.m_Language.GetString(_T("AdvancedDiffFilter"), _T("Diff Applications(*.exe)|*.exe||"));
 	CMFCPropertyGridFileProperty* pDiffProp = new CMFCPropertyGridFileProperty(_T("Diff application path"), TRUE, CGetSetOptions::GetDiffApp(), _T("exe"), 0, szDiffFilter, (LPCTSTR)0, SETTING_DIFF_APP);
 	pGroupTest->AddSubItem(pDiffProp);
 
@@ -263,9 +290,9 @@ BOOL CAdvGeneral::OnInitDialog()
 	AddTrueFalse(pGroupTest, _T("Hide Ditto on hot key if Ditto is visible"), CGetSetOptions::GetHideDittoOnHotKeyIfAlreadyShown(), SETTING_HIDE_ON_HOTKEY_IF_VISIBLE);
 
 	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("Ignore copies faster than (ms) (default: 500)"), (long)CGetSetOptions::GetSaveClipDelay(), _T(""), SETTING_IGNORE_FALSE_COPIES_DELAY));
-	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("Ignore CF_DIB when a clip is detected as text content"), CGetSetOptions::GetIgnoreAnnoyingCFDIB(), _T("Case insensitive. Recommended option is \"excel.exe; onenote.exe; powerpnt.exe\" "), SETTING_IGNORE_ANNOYING_CF_DIB));
+	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("Ignore CF_DIB when a clip is detected as text content"), CGetSetOptions::GetIgnoreAnnoyingCFDIB(), theApp.m_Language.GetString(_T("AdvancedIgnoreDibDescription"), _T("Case insensitive. Recommended option is \"excel.exe; onenote.exe; powerpnt.exe\" ")), SETTING_IGNORE_ANNOYING_CF_DIB));
 
-	static TCHAR BASED_CODE szImageEditorFilter[] = _T("Applications(*.exe)|*.exe||");
+	CString szImageEditorFilter = theApp.m_Language.GetString(_T("AdvancedApplicationFilter"), _T("Applications(*.exe)|*.exe||"));
 	CMFCPropertyGridFileProperty* pImageEditorProp = new CMFCPropertyGridFileProperty(_T("Image editor path (empty for system mapping)"), TRUE, CGetSetOptions::GetImageEditorPath(), _T("exe"), 0, szImageEditorFilter, (LPCTSTR)0, SETTING_IMAGE_EDITOR_PATH);
 	pGroupTest->AddSubItem(pImageEditorProp);
 
@@ -286,11 +313,11 @@ BOOL CAdvGeneral::OnInitDialog()
 
 	pGroupTest->AddSubItem(new CMFCPropertyGridProperty(_T("QRCode Url"), CGetSetOptions::GetQRCodeUrl(), _T(""), SETTING_QR_CODE_URL));
 
-	static TCHAR BASED_CODE szFilter[] = _T("Sounds(*.wav)|*.wav||");
+	CString szFilter = theApp.m_Language.GetString(_T("AdvancedSoundFilter"), _T("Sounds(*.wav)|*.wav||"));
 	CMFCPropertyGridFileProperty* pFileProp = new CMFCPropertyGridFileProperty(_T("On copy play the sound"), TRUE, CGetSetOptions::GetPlaySoundOnCopy(), _T("wav"), 0, szFilter, (LPCTSTR)0, SETTING_COPY_PLAY_SOUND);
 	pGroupTest->AddSubItem(pFileProp);
 
-	static TCHAR BASED_CODE szTextEditorFilter[] = _T("Applications(*.exe)|*.exe||");
+	CString szTextEditorFilter = theApp.m_Language.GetString(_T("AdvancedApplicationFilter"), _T("Applications(*.exe)|*.exe||"));
 	CMFCPropertyGridFileProperty* pTextEditorProp = new CMFCPropertyGridFileProperty(_T("Text editor path (empty for system mapping)"), TRUE, CGetSetOptions::GetTextEditorPath(), _T("exe"), 0, szTextEditorFilter, (LPCTSTR)0, SETTING_TEXT_EDITOR_PATH);
 	pGroupTest->AddSubItem(pTextEditorProp);
 
@@ -304,7 +331,7 @@ BOOL CAdvGeneral::OnInitDialog()
 
 	AddTrueFalse(pGroupTest, _T("Regex case insensitive search"), CGetSetOptions::GetRegexCaseInsensitive(), SETTING_REGEX_CASE_INSENSITIVE);
 
-	static TCHAR BASED_CODE szRTFEditorFilter[] = _T("Applications(*.exe)|*.exe||");
+	CString szRTFEditorFilter = theApp.m_Language.GetString(_T("AdvancedApplicationFilter"), _T("Applications(*.exe)|*.exe||"));
 	CMFCPropertyGridFileProperty* pRTFEditorProp = new CMFCPropertyGridFileProperty(_T("RTF editor path"), TRUE, CGetSetOptions::GetRTFEditorPath(), _T("exe"), 0, szRTFEditorFilter, (LPCTSTR)0, SETTING_RTF_EDITOR_PATH);
 	pGroupTest->AddSubItem(pRTFEditorProp);
 
@@ -354,8 +381,8 @@ BOOL CAdvGeneral::OnInitDialog()
 	CMFCPropertyGridProperty * regexFilterGroup = new CMFCPropertyGridProperty(_T("Exclude clips by Regular Expressions"));
 	m_propertyGrid.AddProperty(regexFilterGroup);
 
-	CString processFilterDesc = _T("Process making the copy first must match this before the Regex will be applied (empty or * for all processes) (separate multiples by ;)");
-	CString regexFilterDesc = _T("If copied text matches this regular expression then the clip will not be saved to Ditto");
+	CString processFilterDesc = theApp.m_Language.GetString(_T("AdvancedProcessDescription"), _T("Process making the copy first must match this before the Regex will be applied (empty or * for all processes) (separate multiples by ;)"));
+	CString regexFilterDesc = theApp.m_Language.GetString(_T("AdvancedRegexDescription"), _T("If copied text matches this regular expression then the clip will not be saved to Ditto"));
 
 	regexFilterGroup->AddSubItem(new CMFCPropertyGridProperty(_T("1 Regex"), CGetSetOptions::GetRegexFilter(0), regexFilterDesc, SETTING_REGEX_FILTERING_1));
 	regexFilterGroup->AddSubItem(new CMFCPropertyGridProperty(_T("1 Process Name"), CGetSetOptions::GetRegexFilterByProcessName(0), processFilterDesc, SETTING_REGEX_FILTERING_BY_PROCESS_NAME_1));
@@ -388,6 +415,7 @@ BOOL CAdvGeneral::OnInitDialog()
 	regexFilterGroup->AddSubItem(new CMFCPropertyGridProperty(_T("15 Regex"), CGetSetOptions::GetRegexFilter(14), regexFilterDesc, SETTING_REGEX_FILTERING_15));
 	regexFilterGroup->AddSubItem(new CMFCPropertyGridProperty(_T("15 Process Name"), CGetSetOptions::GetRegexFilterByProcessName(14), processFilterDesc, SETTING_REGEX_FILTERING_BY_PROCESS_NAME_14));
 
+	LocalizeProperties();
 	regexFilterGroup->Expand(FALSE);
 
 	return TRUE;
@@ -395,21 +423,77 @@ BOOL CAdvGeneral::OnInitDialog()
 
 void CAdvGeneral::AddTrueFalse(CMFCPropertyGridProperty * pGroupTest, CString desc, BOOL value, int settingId)
 {
-	CString stringValue = _T("False");
-	if(value)
-	{
-		stringValue = _T("True");
-	}
+	const CString trueText = theApp.m_Language.GetString(_T("AdvancedTrue"), _T("True"));
+	const CString falseText = theApp.m_Language.GetString(_T("AdvancedFalse"), _T("False"));
+	CString stringValue = value ? trueText : falseText;
 
 	CMFCPropertyGridProperty *pCombo = new CMFCPropertyGridProperty(desc, stringValue, _T(""), settingId);
-	pCombo->AddOption(_T("True"));
-	pCombo->AddOption(_T("False"));
+	pCombo->AddOption(trueText);
+	pCombo->AddOption(falseText);
 	pCombo->AllowEdit(FALSE);
 	pGroupTest->AddSubItem(pCombo);
 }
 
+void CAdvGeneral::LocalizeProperties()
+{
+	m_englishNames.RemoveAll();
+	for (int groupIndex = 0; groupIndex < m_propertyGrid.GetPropertyCount(); ++groupIndex)
+	{
+		auto group = m_propertyGrid.GetProperty(groupIndex);
+		CString groupName = group->GetName();
+		m_englishNames.SetAt(group, groupName);
+		if (groupName == _T("Ditto"))
+		{
+			group->SetName(theApp.m_Language.GetString(_T("AdvancedGeneralGroup"), groupName), FALSE);
+		}
+		else if (groupName == _T("Exclude clips by Regular Expressions"))
+		{
+			group->SetName(theApp.m_Language.GetString(_T("AdvancedRegexGroup"), groupName), FALSE);
+		}
+
+		for (int row = 0; row < group->GetSubItemsCount(); ++row)
+		{
+			auto property = group->GetSubItem(row);
+			CString englishName = property->GetName();
+			m_englishNames.SetAt(property, englishName);
+			const int settingId = (int)property->GetData();
+			CString translatedName;
+			if (settingId >= SETTING_REGEX_FILTERING_1 && settingId <= SETTING_REGEX_FILTERING_BY_PROCESS_NAME_15)
+			{
+				// Preserve the visible slot number independently of the stored setting ID.
+				const int slot = _ttoi(englishName);
+				if (settingId <= SETTING_REGEX_FILTERING_15)
+				{
+					translatedName.Format(theApp.m_Language.GetString(_T("AdvancedRegexName"), _T("%d Regex")), slot);
+				}
+				else
+				{
+					translatedName.Format(theApp.m_Language.GetString(_T("AdvancedProcessName"), _T("%d Process Name")), slot);
+				}
+			}
+			else if (settingId == SETTING_FIRST_TEN_HOTKEYS_FONT_SIZE)
+			{
+				translatedName = theApp.m_Language.GetString(_T("FirstTenHotKeysFontSize"), englishName);
+			}
+			else if (settingId == SETTING_QUICK_PASTE_CORNER_RADIUS)
+			{
+				translatedName = theApp.m_Language.GetString(_T("QuickPasteCornerRadius"), englishName);
+			}
+			else
+			{
+				CString key;
+				key.Format(_T("AdvancedOption_%d"), settingId);
+				translatedName = theApp.m_Language.GetString(key, englishName);
+			}
+			property->SetName(translatedName, FALSE);
+		}
+	}
+	m_propertyGrid.AdjustLayout();
+}
+
 void CAdvGeneral::OnBnClickedOk()
 {
+	const CString trueText = theApp.m_Language.GetString(_T("AdvancedTrue"), _T("True"));
 	int topLevelCount = m_propertyGrid.GetPropertyCount();
 	for (int topLevel = 0; topLevel < topLevelCount; topLevel++)
 	{
@@ -447,28 +531,28 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_SHOW_TASKBAR_ICON:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetShowIconInSysTray(val);
 				}
 				break;
 			case SETTING_SAVE_MULTI_PASTE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetSaveMultiPaste(val);
 				}
 				break;
 			case SETTING_HIDE_ON_HOTKEY_IF_VISIBLE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetHideDittoOnHotKeyIfAlreadyShown(val);
 				}
 				break;
 			case SETTING_PASTE_IN_ACTIVE_WINDOW:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetSendPasteAfterSelection(val);
 				}
 				break;
@@ -488,7 +572,7 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_ENSURE_CONNECTED:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetEnsureConnectToClipboard(val);
 				}
 				break;
@@ -501,14 +585,14 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_TEXT_FIRST_TEN:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetShowTextForFirstTenHotKeys(val);
 				}
 				break;
 			case SETTING_SHOW_LEADING_WHITESPACE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetDescShowLeadingWhiteSpace(val);
 				}
 				break;
@@ -521,7 +605,7 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_ENABLE_TRANSPARENCY:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetEnableTransparency(val);
 				}
 				break;
@@ -540,91 +624,91 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_DRAW_THUMBNAILS:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetDrawThumbnail(val);
 				}
 				break;
 			case SETTING_FAST_THUMBNAIL_MODE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetFastThumbnailMode(val);
 				}
 				break;
 			case SETTING_DRAW_RTF:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetDrawRTF(val);
 				}
 				break;
 			case SETTING_FIND_AS_TYPE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetFindAsYouType(val);
 				}
 				break;
 			case SETTING_ENSURE_WINDOW_IS_VISIBLE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetEnsureEntireWindowCanBeSeen(val);
 				}
 				break;
 			case SETTING_SHOW_GROUP_CLIPS_IN_LIST:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetShowAllClipsInMainList(val);
 				}
 				break;
 			case SETTING_PROMPT_ON_DELETE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetPromptWhenDeletingClips(val);
 				}
 				break;
 			case SETTING_ALWAYS_SHOW_SCROLL_BAR:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetShowScrollBar(val);
 				}
 				break;
 			case SETTING_USE_MODERN_SCROLLBAR:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetUseModernScrollBar(val);
 				}
 				break;
 			case SETTING_PASTE_AS_ADMIN:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetPasteAsAdmin(val);
 				}
 				break;
 			case SETTTING_SHOW_IN_TASKBAR:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetShowInTaskBar(val);
 				}
 				break;
 			case SETTING_SHOW_CLIP_PASTED:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetShowIfClipWasPasted(val);
 				}
 				break;
 			case SETTING_SHOW_MSG_WHEN_RECEIVING_MANUAL_SENT_CLIP:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetShowMsgWhenReceivingManualSentClip(val);
 				}
 				break;
@@ -637,35 +721,35 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_UPDATE_ORDER_ON_PASTE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetUpdateTimeOnPaste(val);
 				}
 				break;
 			case SETTING_UPDATE_ORDER_ON_CTRL_C:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetUpdateClipOrderOnCtrlC(val);
 				}
 				break;
 			case SETTING_MULTIPASTE_REVERSE_ORDER:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetMultiPasteReverse(val);
 				}
 				break;
 			case SETTING_ALLOW_DUPLICATES:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetAllowDuplicates(val);
 				}
 				break;
 			case SETTING_ALOW_BACK_TO_BACK_DUPLICATES:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetAllowBackToBackDuplicates(val);
 				}
 				break;
@@ -713,7 +797,7 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_SHOW_STARTUP_MESSAGE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetShowStartupMessage(val);
 				}
 				break;
@@ -766,7 +850,7 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_REVERT_TO_TOP_LEVEL_GROUP:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetRevertToTopLevelGroup(val);
 				}
 				break;
@@ -815,7 +899,7 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_OPEN_TO_GROUP_AS_ACTIVE_EXE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetOpenToGroupByActiveExe(val);
 				}
 				break;
@@ -823,7 +907,7 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_ADD_CF_HDROP_ON_DRAG:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetAddCFHDROP_OnDrag(val);
 				}
 				break;
@@ -842,14 +926,14 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_MOVE_SELECTION_ON_OPEN_HOTKEY:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetMoveSelectionOnOpenHotkey(val);
 				}
 				break;
 			case SETTING_MAINTAIN_SEARCH_VIEW:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetMaintainSearchView(val);
 				}
 				break;
@@ -862,14 +946,14 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_DEBUG_TO_FILE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetEnableDebugLogging(val);
 				}
 				break;
 			case SETTING_DEBUG_TO_OUTPUT_STRING:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetEnableOutputDebugStringLogging(val);
 				}
 				break;
@@ -882,7 +966,7 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_DISABLE_FRIENDS:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetAllowFriends(!val);
 				}
 				break;
@@ -895,14 +979,14 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_REFRESH_VIEW_AFTER_PASTE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetRefreshViewAfterPasting(val);
 				}
 				break;
 			case SETTING_SUPPORT_ALL_TYPES:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetSupportAllTypes(val);
 				}
 				break;
@@ -915,21 +999,21 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_REGEX_CASE_INSENSITIVE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetRegexCaseInsensitive(val);
 				}
 				break;
 			case SETTING_DRAW_COPIED_COLOR_CODE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetDrawCopiedColorCode(val);
 				}
 				break;
 			case SETTING_CENTER_WINDOW_BELOW_CURSOR_CARET:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetCenterWindowBelowCursorOrCaret(val);
 				}
 				break;
@@ -954,7 +1038,7 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_UPDATE_DESC_ON_CLIP_EDIT:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetUpdateDescWhenSavingClip(val);
 				}
 				break;
@@ -967,14 +1051,14 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_APPEND_NAME_IP:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetAppendRemoveComputerNameAndIPToDescription(val);
 				}
 				break;
 			case SETTING_USE_UTF8_FOR_DIFF:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetPreferUtf8ForCompare(val);
 				}
 				break;
@@ -999,21 +1083,21 @@ void CAdvGeneral::OnBnClickedOk()
 			case SETTING_DO_NOT_HIDE_ON_DEACTIVATE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetDoNotHideOnDeactivate(val);
 				}
 				break;
 			case SETTING_HIDE_TASKBAR_ICON_ON_CLOSE:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetHideTaskbarIconOnClose(val);
 				}
 				break;
 			case SETTING_ENFORCE_CLIPBOARD_IGNORE_FORMATS:
 				if (wcscmp(pNewValue->bstrVal, pOrigValue->bstrVal) != 0)
 				{
-					BOOL val = wcscmp(pNewValue->bstrVal, L"True") == 0;
+					BOOL val = wcscmp(pNewValue->bstrVal, trueText) == 0;
 					CGetSetOptions::SetEnforceClipboardIgnoreFormats(val);
 				}
 				break;
@@ -1074,7 +1158,7 @@ void CAdvGeneral::OnBnClickedButtonCopyScripts()
 	CDimWnd dim(this);
 
 	CScriptEditor e(this);
-	e.m_title = _T("Copy Scripts");
+	e.m_title = theApp.m_Language.GetString(_T("AdvancedCopyScriptsTitle"), _T("Copy Scripts"));
 	e.m_xml.Load(CGetSetOptions::GetCopyScriptsXml());
 	if (e.DoModal() == IDOK)
 	{
@@ -1087,7 +1171,7 @@ void CAdvGeneral::OnBnClickedButtonPasteScripts2()
 	CDimWnd dim(this);
 
 	CScriptEditor e(this);
-	e.m_title = _T("Paste Scripts");
+	e.m_title = theApp.m_Language.GetString(_T("AdvancedPasteScriptsTitle"), _T("Paste Scripts"));
 	e.m_xml.Load(CGetSetOptions::GetPasteScriptsXml());
 	if (e.DoModal() == IDOK)
 	{
@@ -1160,7 +1244,10 @@ void CAdvGeneral::Search(bool fromSelection)
 
 					CString subName = pSubItem->GetName();
 					subName.MakeLower();
-					if (subName.Find(filterText) >= 0)
+					CString englishName;
+					m_englishNames.Lookup(pSubItem, englishName);
+					englishName.MakeLower();
+					if (subName.Find(filterText) >= 0 || englishName.Find(filterText) >= 0)
 					{
 						pSubItem->Show();
 						m_propertyGrid.SetCurSel(pSubItem);
@@ -1217,7 +1304,7 @@ void CAdvGeneral::OnBnClickedButtonCopyScripts2()
 {
 	CDimWnd dimmer(this);
 
-	CMoveToGroupDlg dlg(this, _T("Select group to reset clip order"));
+	CMoveToGroupDlg dlg(this, theApp.m_Language.GetString(_T("AdvancedResetOrderTitle"), _T("Select group to reset clip order")));
 
 	const auto ret = dlg.DoModal();
 	if (ret == IDOK)

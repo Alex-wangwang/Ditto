@@ -448,6 +448,112 @@
 		<Item English_Text = "At Cursor" ID = "AtCursor">鼠标指针的位置</Item>
 		<Item English_Text = "At Previous Position" ID = "AtPreviousPosition">上次弹出的位置</Item>
 
+		<Item English_Text = "Advanced Options" ID = "AdvancedOptionsTitle">高级选项</Item>
+		<Item English_Text = "Property" ID = "AdvancedPropertyHeader">属性</Item>
+		<Item English_Text = "Value" ID = "AdvancedValueHeader">值</Item>
+		<Item English_Text = "Compact and Repair Database" ID = "AdvancedCompactRepair">压缩并修复数据库</Item>
+		<Item English_Text = "On Copy Scripts" ID = "AdvancedCopyScriptsButton">复制时运行的脚本</Item>
+		<Item English_Text = "On Paste Scripts" ID = "AdvancedPasteScriptsButton">粘贴时运行的脚本</Item>
+		<Item English_Text = "Reset Clip Order" ID = "AdvancedResetClipOrder">重置条目排序</Item>
+		<Item English_Text = "OK" ID = "AdvancedOK">确定</Item>
+		<Item English_Text = "Cancel" ID = "AdvancedCancel">取消</Item>
+		<Item English_Text = "Next match" ID = "AdvancedNextMatch">下一项</Item>
+		<Item English_Text = "Search settings" ID = "AdvancedSearchHint">搜索设置（支持中文或英文）</Item>
+		<Item English_Text = "True" ID = "AdvancedTrue">是</Item>
+		<Item English_Text = "False" ID = "AdvancedFalse">否</Item>
+		<Item English_Text = "Ditto" ID = "AdvancedGeneralGroup">Ditto</Item>
+		<Item English_Text = "Exclude clips by Regular Expressions" ID = "AdvancedRegexGroup">使用正则表达式排除条目</Item>
+		<Item English_Text = "%d Regex" ID = "AdvancedRegexName">第 %d 组正则表达式</Item>
+		<Item English_Text = "%d Process Name" ID = "AdvancedProcessName">第 %d 组进程名</Item>
+		<Item English_Text = "Case insensitive. Recommended option is &quot;excel.exe; onenote.exe; powerpnt.exe&quot; " ID = "AdvancedIgnoreDibDescription">不区分大小写。建议使用 excel.exe; onenote.exe; powerpnt.exe，多个进程名以英文分号分隔。</Item>
+		<Item English_Text = "Process making the copy first must match this before the Regex will be applied (empty or * for all processes) (separate multiples by ;)" ID = "AdvancedProcessDescription">仅当发起复制的进程名匹配时才应用对应正则表达式。留空或填写 * 表示所有进程，多个进程名以英文分号分隔。</Item>
+		<Item English_Text = "If copied text matches this regular expression then the clip will not be saved to Ditto" ID = "AdvancedRegexDescription">复制的文本若匹配此正则表达式，则不保存到 Ditto。</Item>
+		<Item English_Text = "Diff Applications(*.exe)|*.exe||" ID = "AdvancedDiffFilter">比较程序（*.exe）|*.exe||</Item>
+		<Item English_Text = "Applications(*.exe)|*.exe||" ID = "AdvancedApplicationFilter">应用程序（*.exe）|*.exe||</Item>
+		<Item English_Text = "Sounds(*.wav)|*.wav||" ID = "AdvancedSoundFilter">声音文件（*.wav）|*.wav||</Item>
+		<Item English_Text = "Copy Scripts" ID = "AdvancedCopyScriptsTitle">复制脚本</Item>
+		<Item English_Text = "Paste Scripts" ID = "AdvancedPasteScriptsTitle">粘贴脚本</Item>
+		<Item English_Text = "Select group to reset clip order" ID = "AdvancedResetOrderTitle">选择要重置条目排序的分组</Item>
+		<Item English_Text = "Amount of text to save for description" ID = "AdvancedOption_1">条目摘要保存的字符数</Item>
+		<Item English_Text = "Display icon in system tray" ID = "AdvancedOption_2">在系统托盘中显示图标</Item>
+		<Item English_Text = "Save multi-pastes" ID = "AdvancedOption_3">保存多条合并粘贴的内容</Item>
+		<Item English_Text = "Hide Ditto on hot key if Ditto is visible" ID = "AdvancedOption_4">窗口已显示时，再按热键将其隐藏</Item>
+		<Item English_Text = "Paste clip in active window after selection" ID = "AdvancedOption_5">选择条目后粘贴到当前活动窗口</Item>
+		<Item English_Text = "Maximum clip size in bytes (0 for no limit)" ID = "AdvancedOption_6">条目大小上限（字节，0 为不限）</Item>
+		<Item English_Text = "Multi-paste clip separator ([LF] = line feed)" ID = "AdvancedOption_7">多条合并粘贴的分隔符（[LF] 为换行）</Item>
+		<Item English_Text = "Ensure Ditto is always connected to the clipboard" ID = "AdvancedOption_8">确保 Ditto 始终监听剪贴板</Item>
+		<Item English_Text = "On copy play the sound" ID = "AdvancedOption_9">复制时播放的声音</Item>
+		<Item English_Text = "Show text for first ten copy hot keys" ID = "AdvancedOption_10">显示前十项复制热键的序号</Item>
+		<Item English_Text = "Show leading whitespace" ID = "AdvancedOption_11">显示文本开头的空白字符</Item>
+		<Item English_Text = "Text lines per clip" ID = "AdvancedOption_12">每个条目显示的文本行数</Item>
+		<Item English_Text = "Transparency enabled" ID = "AdvancedOption_13">启用透明效果</Item>
+		<Item English_Text = "Show thumbnails(for CF_DIB and PNG types) (could increase memory usage and display speed)" ID = "AdvancedOption_14">显示缩略图（CF_DIB 和 PNG，可能增加内存占用并影响显示速度）</Item>
+		<Item English_Text = "Draw RTF text in list (for RTF types) (could increase memory usage an display speed)" ID = "AdvancedOption_15">在列表中显示 RTF 富文本（可能增加内存占用并影响显示速度）</Item>
+		<Item English_Text = "Find as you type" ID = "AdvancedOption_16">输入时即时搜索</Item>
+		<Item English_Text = "Ensure entire window is visible" ID = "AdvancedOption_17">确保整个窗口位于屏幕可见范围内</Item>
+		<Item English_Text = "Show clips that are in groups in main list" ID = "AdvancedOption_18">在主列表中显示分组内的条目</Item>
+		<Item English_Text = "Prompt when deleting clips" ID = "AdvancedOption_19">删除条目前提示确认</Item>
+		<Item English_Text = "Always show scroll bar" ID = "AdvancedOption_20">始终显示滚动条</Item>
+		<Item English_Text = "Elevated privileges to paste into elevated apps" ID = "AdvancedOption_21">使用提升的权限向管理员应用粘贴</Item>
+		<Item English_Text = "Show in taskbar" ID = "AdvancedOption_22">在任务栏显示</Item>
+		<Item English_Text = "Show indicator a clip has been pasted" ID = "AdvancedOption_23">显示条目已粘贴标记</Item>
+		<Item English_Text = "Diff application path" ID = "AdvancedOption_24">比较程序路径</Item>
+		<Item English_Text = "Transparency percentage" ID = "AdvancedOption_25">透明度百分比</Item>
+		<Item English_Text = "Update clip order on paste" ID = "AdvancedOption_26">粘贴时更新条目排序</Item>
+		<Item English_Text = "Allow duplicates" ID = "AdvancedOption_27">允许重复条目</Item>
+		<Item English_Text = "Show startup tooltip message" ID = "AdvancedOption_58">显示启动提示</Item>
+		<Item English_Text = "Tooltip display time(ms) max of 32000 (-1 default (5 seconds), 0 to turn off)" ID = "AdvancedOption_59">提示显示时长（毫秒，最多 32000，-1 为默认 5 秒，0 为关闭）</Item>
+		<Item English_Text = "Selected index" ID = "AdvancedOption_60">选中条目的序号</Item>
+		<Item English_Text = "Save clipboard delay (ms, default: 100)" ID = "AdvancedOption_61">保存剪贴板的延迟（毫秒，默认 100）</Item>
+		<Item English_Text = "Show message that we received a manual sent clip" ID = "AdvancedOption_62">收到手动发送的条目时显示提示</Item>
+		<Item English_Text = "Multi-paste in reverse order" ID = "AdvancedOption_63">逆序粘贴多条内容</Item>
+		<Item English_Text = "Default paste string" ID = "AdvancedOption_64">默认粘贴按键序列</Item>
+		<Item English_Text = "Default copy string" ID = "AdvancedOption_65">默认复制按键序列</Item>
+		<Item English_Text = "Default cut string" ID = "AdvancedOption_66">默认剪切按键序列</Item>
+		<Item English_Text = "Revert to top level group on close" ID = "AdvancedOption_67">关闭时返回顶层分组</Item>
+		<Item English_Text = "Update clip Order on ctrl-c" ID = "AdvancedOption_68">按 Ctrl+C 时更新条目排序</Item>
+		<Item English_Text = "Tooltip maximum display lines" ID = "AdvancedOption_69">提示最多显示的行数</Item>
+		<Item English_Text = "Tooltip display characters" ID = "AdvancedOption_70">提示最多显示的字符数</Item>
+		<Item English_Text = "Activate window delay (100ms default)" ID = "AdvancedOption_71">激活窗口的延迟（毫秒，默认 100）</Item>
+		<Item English_Text = "Double shortcut keystroke timeout)" ID = "AdvancedOption_72">双按快捷键的超时（毫秒）</Item>
+		<Item English_Text = "Send keys delay (ms)" ID = "AdvancedOption_73">发送按键的延迟（毫秒）</Item>
+		<Item English_Text = "First ten hot keys start index" ID = "AdvancedOption_74">前十项热键的起始序号</Item>
+		<Item English_Text = "Open to group same as active exe" ID = "AdvancedOption_76">打开与当前活动程序同名的分组</Item>
+		<Item English_Text = "Add file drop when dragging clips" ID = "AdvancedOption_77">拖动条目时添加文件拖放格式</Item>
+		<Item English_Text = "Copy and save clipboard delay (ms)" ID = "AdvancedOption_78">复制并保存剪贴板的延迟（毫秒）</Item>
+		<Item English_Text = "Editor default font size" ID = "AdvancedOption_79">编辑器默认字号</Item>
+		<Item English_Text = "Move selection on open hot key" ID = "AdvancedOption_80">通过呼出热键移动选中项</Item>
+		<Item English_Text = "Allow back to back duplicates (if allowing duplicates)" ID = "AdvancedOption_81">允许连续的重复条目（需先允许重复条目）</Item>
+		<Item English_Text = "Maintain search view" ID = "AdvancedOption_82">保留搜索结果视图</Item>
+		<Item English_Text = "Network send receive port (default: 23443)" ID = "AdvancedOption_83">网络收发端口（默认 23443）</Item>
+		<Item English_Text = "Write debug to file" ID = "AdvancedOption_84">将调试日志写入文件</Item>
+		<Item English_Text = "Write debug to OutputDebugString" ID = "AdvancedOption_85">将调试日志写入 OutputDebugString</Item>
+		<Item English_Text = "Network server bind IP (default: *)" ID = "AdvancedOption_86">网络服务绑定的 IP 地址（默认 *）</Item>
+		<Item English_Text = "Disable friends" ID = "AdvancedOption_87">禁用好友功能</Item>
+		<Item English_Text = "Ignore copies faster than (ms) (default: 500)" ID = "AdvancedOption_88">忽略短于此间隔的复制（毫秒，默认 500）</Item>
+		<Item English_Text = "Refresh view after paste" ID = "AdvancedOption_89">粘贴后刷新视图</Item>
+		<Item English_Text = "Slugify Separator (default: -)" ID = "AdvancedOption_90">Slugify 文本的分隔符（默认 -）</Item>
+		<Item English_Text = "Fast thumbnails (True = fast / low quality (default). False = slow / high quality)" ID = "AdvancedOption_91">快速缩略图（是表示低画质快速模式，否表示高画质慢速模式，默认是）</Item>
+		<Item English_Text = "Clipboard restore delay after copy buffer sent paste (ms, default: 750)" ID = "AdvancedOption_92">复制缓冲区发送粘贴后恢复剪贴板的延迟（毫秒，默认 750）</Item>
+		<Item English_Text = "Support all types ignoring supported type list (default: false))" ID = "AdvancedOption_93">忽略支持类型列表并支持所有格式（默认否）</Item>
+		<Item English_Text = "Ignore CF_DIB when a clip is detected as text content" ID = "AdvancedOption_94">条目为文本时忽略 CF_DIB 的进程列表</Item>
+		<Item English_Text = "Regex case insensitive search" ID = "AdvancedOption_95">正则表达式搜索忽略大小写</Item>
+		<Item English_Text = "Draw swatch for hex, RGB, and HSL colors" ID = "AdvancedOption_96">为十六进制、RGB 和 HSL 颜色显示色块</Item>
+		<Item English_Text = "Center window below cursor or caret" ID = "AdvancedOption_97">将窗口居中显示在鼠标或文本光标下方</Item>
+		<Item English_Text = "Text editor path (empty for system mapping)" ID = "AdvancedOption_98">文本编辑器路径（留空使用系统默认程序）</Item>
+		<Item English_Text = "RTF editor path" ID = "AdvancedOption_99">RTF 编辑器路径</Item>
+		<Item English_Text = "Update description on clip edit" ID = "AdvancedOption_100">编辑条目后更新摘要</Item>
+		<Item English_Text = "QRCode Url" ID = "AdvancedOption_101">二维码服务 URL</Item>
+		<Item English_Text = "Append Computer Name and IP when receiving clips" ID = "AdvancedOption_102">接收条目时附加计算机名和 IP 地址</Item>
+		<Item English_Text = "Diff save compare files as utf8" ID = "AdvancedOption_103">将用于比较的文件保存为 UTF-8</Item>
+		<Item English_Text = "Image editor path (empty for system mapping)" ID = "AdvancedOption_104">图像编辑器路径（留空使用系统默认程序）</Item>
+		<Item English_Text = "Clip edit save delay after load" ID = "AdvancedOption_105">加载条目后延迟保存的时间（秒）</Item>
+		<Item English_Text = "Clip edit save delay after Save" ID = "AdvancedOption_106">保存条目后再次保存的延迟（秒）</Item>
+		<Item English_Text = "Web Search Url" ID = "AdvancedOption_107">网页搜索 URL</Item>
+		<Item English_Text = "Do not hide Ditto window on deactivate" ID = "AdvancedOption_108">失去焦点时保持 Ditto 窗口显示</Item>
+		<Item English_Text = "Hide taskbar icon when Ditto window closes" ID = "AdvancedOption_109">Ditto 窗口关闭时隐藏任务栏图标</Item>
+		<Item English_Text = "Use modern scroll bar" ID = "AdvancedOption_110">使用现代滚动条</Item>
+		<Item English_Text = "Enforce clipboard ignore formats" ID = "AdvancedOption_111">严格遵守剪贴板忽略格式</Item>
 	</Ditto_String_Table>
 	<Ditto_Options_Sheet>
 		<Item English_Text = "OK" ID = "1">确定</Item>

@@ -448,6 +448,112 @@
 		<Item English_Text = "At Cursor" ID = "AtCursor"></Item>
 		<Item English_Text = "At Previous Position" ID = "AtPreviousPosition"></Item>
 		
+		<Item English_Text = "Advanced Options" ID = "AdvancedOptionsTitle"></Item>
+		<Item English_Text = "Property" ID = "AdvancedPropertyHeader"></Item>
+		<Item English_Text = "Value" ID = "AdvancedValueHeader"></Item>
+		<Item English_Text = "Compact and Repair Database" ID = "AdvancedCompactRepair"></Item>
+		<Item English_Text = "On Copy Scripts" ID = "AdvancedCopyScriptsButton"></Item>
+		<Item English_Text = "On Paste Scripts" ID = "AdvancedPasteScriptsButton"></Item>
+		<Item English_Text = "Reset Clip Order" ID = "AdvancedResetClipOrder"></Item>
+		<Item English_Text = "OK" ID = "AdvancedOK"></Item>
+		<Item English_Text = "Cancel" ID = "AdvancedCancel"></Item>
+		<Item English_Text = "Next match" ID = "AdvancedNextMatch"></Item>
+		<Item English_Text = "Search settings" ID = "AdvancedSearchHint"></Item>
+		<Item English_Text = "True" ID = "AdvancedTrue"></Item>
+		<Item English_Text = "False" ID = "AdvancedFalse"></Item>
+		<Item English_Text = "Ditto" ID = "AdvancedGeneralGroup"></Item>
+		<Item English_Text = "Exclude clips by Regular Expressions" ID = "AdvancedRegexGroup"></Item>
+		<Item English_Text = "%d Regex" ID = "AdvancedRegexName"></Item>
+		<Item English_Text = "%d Process Name" ID = "AdvancedProcessName"></Item>
+		<Item English_Text = "Case insensitive. Recommended option is &quot;excel.exe; onenote.exe; powerpnt.exe&quot; " ID = "AdvancedIgnoreDibDescription"></Item>
+		<Item English_Text = "Process making the copy first must match this before the Regex will be applied (empty or * for all processes) (separate multiples by ;)" ID = "AdvancedProcessDescription"></Item>
+		<Item English_Text = "If copied text matches this regular expression then the clip will not be saved to Ditto" ID = "AdvancedRegexDescription"></Item>
+		<Item English_Text = "Diff Applications(*.exe)|*.exe||" ID = "AdvancedDiffFilter"></Item>
+		<Item English_Text = "Applications(*.exe)|*.exe||" ID = "AdvancedApplicationFilter"></Item>
+		<Item English_Text = "Sounds(*.wav)|*.wav||" ID = "AdvancedSoundFilter"></Item>
+		<Item English_Text = "Copy Scripts" ID = "AdvancedCopyScriptsTitle"></Item>
+		<Item English_Text = "Paste Scripts" ID = "AdvancedPasteScriptsTitle"></Item>
+		<Item English_Text = "Select group to reset clip order" ID = "AdvancedResetOrderTitle"></Item>
+		<Item English_Text = "Amount of text to save for description" ID = "AdvancedOption_1"></Item>
+		<Item English_Text = "Display icon in system tray" ID = "AdvancedOption_2"></Item>
+		<Item English_Text = "Save multi-pastes" ID = "AdvancedOption_3"></Item>
+		<Item English_Text = "Hide Ditto on hot key if Ditto is visible" ID = "AdvancedOption_4"></Item>
+		<Item English_Text = "Paste clip in active window after selection" ID = "AdvancedOption_5"></Item>
+		<Item English_Text = "Maximum clip size in bytes (0 for no limit)" ID = "AdvancedOption_6"></Item>
+		<Item English_Text = "Multi-paste clip separator ([LF] = line feed)" ID = "AdvancedOption_7"></Item>
+		<Item English_Text = "Ensure Ditto is always connected to the clipboard" ID = "AdvancedOption_8"></Item>
+		<Item English_Text = "On copy play the sound" ID = "AdvancedOption_9"></Item>
+		<Item English_Text = "Show text for first ten copy hot keys" ID = "AdvancedOption_10"></Item>
+		<Item English_Text = "Show leading whitespace" ID = "AdvancedOption_11"></Item>
+		<Item English_Text = "Text lines per clip" ID = "AdvancedOption_12"></Item>
+		<Item English_Text = "Transparency enabled" ID = "AdvancedOption_13"></Item>
+		<Item English_Text = "Show thumbnails(for CF_DIB and PNG types) (could increase memory usage and display speed)" ID = "AdvancedOption_14"></Item>
+		<Item English_Text = "Draw RTF text in list (for RTF types) (could increase memory usage an display speed)" ID = "AdvancedOption_15"></Item>
+		<Item English_Text = "Find as you type" ID = "AdvancedOption_16"></Item>
+		<Item English_Text = "Ensure entire window is visible" ID = "AdvancedOption_17"></Item>
+		<Item English_Text = "Show clips that are in groups in main list" ID = "AdvancedOption_18"></Item>
+		<Item English_Text = "Prompt when deleting clips" ID = "AdvancedOption_19"></Item>
+		<Item English_Text = "Always show scroll bar" ID = "AdvancedOption_20"></Item>
+		<Item English_Text = "Elevated privileges to paste into elevated apps" ID = "AdvancedOption_21"></Item>
+		<Item English_Text = "Show in taskbar" ID = "AdvancedOption_22"></Item>
+		<Item English_Text = "Show indicator a clip has been pasted" ID = "AdvancedOption_23"></Item>
+		<Item English_Text = "Diff application path" ID = "AdvancedOption_24"></Item>
+		<Item English_Text = "Transparency percentage" ID = "AdvancedOption_25"></Item>
+		<Item English_Text = "Update clip order on paste" ID = "AdvancedOption_26"></Item>
+		<Item English_Text = "Allow duplicates" ID = "AdvancedOption_27"></Item>
+		<Item English_Text = "Show startup tooltip message" ID = "AdvancedOption_58"></Item>
+		<Item English_Text = "Tooltip display time(ms) max of 32000 (-1 default (5 seconds), 0 to turn off)" ID = "AdvancedOption_59"></Item>
+		<Item English_Text = "Selected index" ID = "AdvancedOption_60"></Item>
+		<Item English_Text = "Save clipboard delay (ms, default: 100)" ID = "AdvancedOption_61"></Item>
+		<Item English_Text = "Show message that we received a manual sent clip" ID = "AdvancedOption_62"></Item>
+		<Item English_Text = "Multi-paste in reverse order" ID = "AdvancedOption_63"></Item>
+		<Item English_Text = "Default paste string" ID = "AdvancedOption_64"></Item>
+		<Item English_Text = "Default copy string" ID = "AdvancedOption_65"></Item>
+		<Item English_Text = "Default cut string" ID = "AdvancedOption_66"></Item>
+		<Item English_Text = "Revert to top level group on close" ID = "AdvancedOption_67"></Item>
+		<Item English_Text = "Update clip Order on ctrl-c" ID = "AdvancedOption_68"></Item>
+		<Item English_Text = "Tooltip maximum display lines" ID = "AdvancedOption_69"></Item>
+		<Item English_Text = "Tooltip display characters" ID = "AdvancedOption_70"></Item>
+		<Item English_Text = "Activate window delay (100ms default)" ID = "AdvancedOption_71"></Item>
+		<Item English_Text = "Double shortcut keystroke timeout)" ID = "AdvancedOption_72"></Item>
+		<Item English_Text = "Send keys delay (ms)" ID = "AdvancedOption_73"></Item>
+		<Item English_Text = "First ten hot keys start index" ID = "AdvancedOption_74"></Item>
+		<Item English_Text = "Open to group same as active exe" ID = "AdvancedOption_76"></Item>
+		<Item English_Text = "Add file drop when dragging clips" ID = "AdvancedOption_77"></Item>
+		<Item English_Text = "Copy and save clipboard delay (ms)" ID = "AdvancedOption_78"></Item>
+		<Item English_Text = "Editor default font size" ID = "AdvancedOption_79"></Item>
+		<Item English_Text = "Move selection on open hot key" ID = "AdvancedOption_80"></Item>
+		<Item English_Text = "Allow back to back duplicates (if allowing duplicates)" ID = "AdvancedOption_81"></Item>
+		<Item English_Text = "Maintain search view" ID = "AdvancedOption_82"></Item>
+		<Item English_Text = "Network send receive port (default: 23443)" ID = "AdvancedOption_83"></Item>
+		<Item English_Text = "Write debug to file" ID = "AdvancedOption_84"></Item>
+		<Item English_Text = "Write debug to OutputDebugString" ID = "AdvancedOption_85"></Item>
+		<Item English_Text = "Network server bind IP (default: *)" ID = "AdvancedOption_86"></Item>
+		<Item English_Text = "Disable friends" ID = "AdvancedOption_87"></Item>
+		<Item English_Text = "Ignore copies faster than (ms) (default: 500)" ID = "AdvancedOption_88"></Item>
+		<Item English_Text = "Refresh view after paste" ID = "AdvancedOption_89"></Item>
+		<Item English_Text = "Slugify Separator (default: -)" ID = "AdvancedOption_90"></Item>
+		<Item English_Text = "Fast thumbnails (True = fast / low quality (default). False = slow / high quality)" ID = "AdvancedOption_91"></Item>
+		<Item English_Text = "Clipboard restore delay after copy buffer sent paste (ms, default: 750)" ID = "AdvancedOption_92"></Item>
+		<Item English_Text = "Support all types ignoring supported type list (default: false))" ID = "AdvancedOption_93"></Item>
+		<Item English_Text = "Ignore CF_DIB when a clip is detected as text content" ID = "AdvancedOption_94"></Item>
+		<Item English_Text = "Regex case insensitive search" ID = "AdvancedOption_95"></Item>
+		<Item English_Text = "Draw swatch for hex, RGB, and HSL colors" ID = "AdvancedOption_96"></Item>
+		<Item English_Text = "Center window below cursor or caret" ID = "AdvancedOption_97"></Item>
+		<Item English_Text = "Text editor path (empty for system mapping)" ID = "AdvancedOption_98"></Item>
+		<Item English_Text = "RTF editor path" ID = "AdvancedOption_99"></Item>
+		<Item English_Text = "Update description on clip edit" ID = "AdvancedOption_100"></Item>
+		<Item English_Text = "QRCode Url" ID = "AdvancedOption_101"></Item>
+		<Item English_Text = "Append Computer Name and IP when receiving clips" ID = "AdvancedOption_102"></Item>
+		<Item English_Text = "Diff save compare files as utf8" ID = "AdvancedOption_103"></Item>
+		<Item English_Text = "Image editor path (empty for system mapping)" ID = "AdvancedOption_104"></Item>
+		<Item English_Text = "Clip edit save delay after load" ID = "AdvancedOption_105"></Item>
+		<Item English_Text = "Clip edit save delay after Save" ID = "AdvancedOption_106"></Item>
+		<Item English_Text = "Web Search Url" ID = "AdvancedOption_107"></Item>
+		<Item English_Text = "Do not hide Ditto window on deactivate" ID = "AdvancedOption_108"></Item>
+		<Item English_Text = "Hide taskbar icon when Ditto window closes" ID = "AdvancedOption_109"></Item>
+		<Item English_Text = "Use modern scroll bar" ID = "AdvancedOption_110"></Item>
+		<Item English_Text = "Enforce clipboard ignore formats" ID = "AdvancedOption_111"></Item>
 	</Ditto_String_Table>
 	<Ditto_Options_Sheet>
 		<Item English_Text = "OK" ID = "1"></Item>

@@ -16,6 +16,8 @@ public:
 	~CDittoWindow(void);
 
 	void DoNcPaint(CWnd *pWnd);
+	bool CreateWindowRegion(CRgn &region, CSize size, int inset = 0) const;
+	void DrawWindowBorder(CDC &dc, CWnd *pWnd, bool clientCoordinates);
 	void DrawChevronBtn(CWindowDC &dc, CWnd *pWnd);
 	void DrawCloseBtn(CWindowDC &dc, CWnd *pWnd);
 	void DrawMaximizeBtn(CWindowDC &dc, CWnd *pWnd);
@@ -79,10 +81,12 @@ public:
 	bool m_useCustomWindowTitle;
 
 	int m_captionBorderWidth;
+	int m_captionSize = 25; // Logical pixels, retained across DPI changes.
 	int m_captionFontSize;
 
 	int m_captionPosition;
 	int m_borderSize;
+	int m_cornerRadius = 0; // Physical pixels, enabled by the Quick Paste window.
 
 	int m_titleTextHeight;
 
