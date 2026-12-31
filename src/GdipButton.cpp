@@ -268,8 +268,16 @@ HBRUSH CGdipButton::CtlColor(CDC* pScreenDC, UINT nCtlColor)
 		CRect rect;
 		GetClientRect(rect);
 
-		// do everything with mem dc
-		CMemDCEx pDC(pScreenDC, rect);
+		// Build caches offscreen without copying the scratch bitmap back to the
+		// target DC. WM_PRINT may supply a DC without the child window's clip.
+		// Keep the bitmap alive until its DC has released the selection.
+		CBitmap cacheBitmap;
+		CDC cacheDC;
+		if (!cacheDC.CreateCompatibleDC(pScreenDC) ||
+			!cacheBitmap.CreateCompatibleBitmap(pScreenDC, rect.Width(), rect.Height()))
+			return NULL;
+		cacheDC.SelectObject(&cacheBitmap);
+		CDC* pDC = &cacheDC;
 
 		Gdiplus::Graphics graphics(pDC->m_hDC);
 
@@ -486,7 +494,26 @@ void CGdipButton::PaintBtn(CDC *pDC)
 {
 	CRect rect;
 	GetClientRect(rect);
+	const int savedDC = pDC->SaveDC();
+	if (savedDC == 0)
+		return;
+
+	// Owner drawing into a shared WM_PRINT DC must respect the same region
+	// as normal window painting, including the parent's rounded interior.
+	CRgn region;
+	if (region.CreateRectRgn(0, 0, 0, 0) && GetWindowRgn(region) != ERROR)
+	{
+		CRect window;
+		GetWindowRect(window);
+		CPoint origin(0, 0);
+		ClientToScreen(&origin);
+		CPoint offset(window.left - origin.x, window.top - origin.y);
+		pDC->LPtoDP(&offset); // Region coordinates use device units, including WM_PRINT's viewport.
+		region.OffsetRgn(offset.x, offset.y);
+		pDC->SelectClipRgn(&region, RGN_AND);
+	}
 	pDC->BitBlt(0, 0, rect.Width(), rect.Height(), m_pCurBtn, 0, 0, SRCCOPY);
+	pDC->RestoreDC(savedDC);
 }
 
 //=============================================================================
