@@ -99,7 +99,7 @@ public:
 	virtual ~CQListCtrl();
 
 	BOOL	m_bShowTextForFirstTenHotKeys;
-	// returns the position 1-10 if the index is in the FirstTen block else -1
+	// Returns the shortcut digit (0-9) for the first ten rows, otherwise -1.
 	int GetFirstTenNum( int index );
 
 	void SetNumberOfLinesPerRow(int nLines, bool force);
@@ -153,6 +153,7 @@ public:
 	BOOL IsToolTipWindowFocus();
 
 	int GetRowHeight() { return m_rowHeight; }
+	int GetContentHeight() const { return m_rowHeight - m_hotKeyExtraHeight; }
 
 	void SetSearchText(CString text);
 
@@ -178,6 +179,7 @@ protected:
 	void UpdateHotKeyFont();
 	CFont m_hotKeyFont;
 	CSize m_hotKeyDigitSize{ 0, 0 };
+	int m_hotKeyExtraHeight = 0;
 	CAccels	m_Accels;
 	CMapIDtoCF m_RTFData;
 	CToolTipEx *m_pToolTip;

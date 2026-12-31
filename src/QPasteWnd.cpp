@@ -5865,7 +5865,7 @@ void CQPasteWnd::GetDispInfo(NMHDR* pNMHDR, LRESULT* pResult)
 						format.m_counter = m_extraDataCounter++;
 						m_ExtraDataLoadItems.push_back(format);
 
-						m_extraDataThread.FireLoadExtraData(m_lstHeader.GetRowHeight());
+						m_extraDataThread.FireLoadExtraData(m_lstHeader.GetContentHeight());
 					}
 				}
 				else
@@ -5911,7 +5911,7 @@ void CQPasteWnd::GetDispInfo(NMHDR* pNMHDR, LRESULT* pResult)
 						format.m_counter = m_extraDataCounter++;
 						m_ExtraDataLoadItems.push_back(format);
 
-						m_extraDataThread.FireLoadExtraData(m_lstHeader.GetRowHeight());
+						m_extraDataThread.FireLoadExtraData(m_lstHeader.GetContentHeight());
 					}
 				}
 				else

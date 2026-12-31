@@ -39,7 +39,7 @@ function Test-PopupSize([IntPtr]$Window, [int]$Width, [int]$Height, [int]$Radius
         } elseif ($type -ne 3 -or -not [QuickPasteProbe]::EqualRgn($actual, $expected)) {
             throw "Unexpected clipping region for $Name at $Width x $Height, $dpi DPI"
         }
-        Write-Host "Verified $Name at $Width x $Height, $dpi DPI, radius $r px"
+        Write-Host "Verified window at $Width x $Height, $dpi DPI, radius $r px"
         if ($Name) {
             # Capture only the test window, never the runner's desktop.
             $image = [Drawing.Bitmap]::new($Width, $Height, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
@@ -102,6 +102,11 @@ with sqlite3.connect(sys.argv[1]) as db:
         } until ($owner -eq $app.Id -and [QuickPasteProbe]::IsWindowVisible($wnd) -and $count -eq 11)
         Test-PopupSize $wnd 340 270 $Radius ''
         Test-PopupSize $wnd 420 540 $Radius $Name
+        # LVM_GETCOUNTPERPAGE reports how many complete rows fit in the list.
+        $rows = [QuickPasteProbe]::SendMessage($list, 0x1028, 0, 0).ToInt32()
+        if ($rows -le 0) { throw "No complete rows visible for $Name" }
+        Write-Host "$Name fits $rows full rows"
+        return $rows
     } finally {
         if (!$app.HasExited) {
             Start-Process $exe -ArgumentList '/Exit' -WorkingDirectory $dir -WindowStyle Hidden -Wait
@@ -111,6 +116,11 @@ with sqlite3.connect(sys.argv[1]) as db:
 }
 
 New-Item -ItemType Directory -Path checks -Force | Out-Null
-Test-QuickPaste 'default' 12 @()
-Test-QuickPaste 'square' 0 @('QuickPasteCornerRadius=0', 'FirstTenHotKeysFontSize=14', 'ShowIfClipWasPasted=0')
-Test-QuickPaste 'large' 24 @('QuickPasteCornerRadius=24', 'FirstTenHotKeysFontSize=24', 'LinesPerRow=1')
+$defaultRows = Test-QuickPaste 'default' 12 @()
+$squareRows = Test-QuickPaste 'square' 0 @('QuickPasteCornerRadius=0', 'FirstTenHotKeysFontSize=14', 'ShowIfClipWasPasted=0')
+$singleLine = @('QuickPasteCornerRadius=24', 'FirstTenHotKeysFontSize=24', 'LinesPerRow=1')
+$largeRows = Test-QuickPaste 'large' 24 $singleLine
+$hiddenRows = Test-QuickPaste 'hidden' 24 ($singleLine + 'ShowTextForFirstTenHotKeys=0')
+if ($defaultRows -ne $squareRows -or $largeRows -ge $hiddenRows) {
+    throw 'Unexpected row height when changing or hiding the shortcut digits'
+}

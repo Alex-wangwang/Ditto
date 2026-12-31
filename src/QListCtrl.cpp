@@ -234,20 +234,12 @@ CQListCtrl::~CQListCtrl()
 
 }
 
-// returns the position 1-10 if the index is in the FirstTen block else -1
 int CQListCtrl::GetFirstTenNum(int index)
 {
-	// set firstTenNum to the first ten number (1-10) corresponding to the given index
-	int firstTenNum = -1; // -1 means that nItem is not in the FirstTen block.
-	int count = GetItemCount();
+	if (index < 0 || index >= 10)
+		return -1;
 
-	if (0 <= index && index <= 9)
-	{
-		firstTenNum = index + CGetSetOptions::m_firstTenHotKeysStart;
-		firstTenNum = firstTenNum % 10;
-	}
-
-	return firstTenNum;
+	return (index + CGetSetOptions::m_firstTenHotKeysStart) % 10;
 }
 
 BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
@@ -427,7 +419,8 @@ void CQListCtrl::MeasureItem(LPMEASUREITEMSTRUCT lpMeasureItemStruct)
 	{
 		const int textHeight = (tm.tmHeight + tm.tmExternalLeading) * m_linesPerRow;
 		const int digitHeight = m_bShowTextForFirstTenHotKeys ? m_hotKeyDigitSize.cy : 0;
-		lpMeasureItemStruct->itemHeight = max(textHeight, digitHeight) + m_windowDpi->Scale(ROW_BOTTOM_BORDER);
+		m_hotKeyExtraHeight = max(0, digitHeight - textHeight);
+		lpMeasureItemStruct->itemHeight = textHeight + m_hotKeyExtraHeight + m_windowDpi->Scale(ROW_BOTTOM_BORDER);
 		m_rowHeight = lpMeasureItemStruct->itemHeight;
 	}
 	SelectObject(hDC, hFontOld);
@@ -520,8 +513,11 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
 
 		CRect rcText = rcItem;
 		rcText.left += m_windowDpi->Scale(ROW_LEFT_BORDER);
-		rcText.top += m_windowDpi->Scale(1);
-		rcText.bottom -= m_windowDpi->Scale(1);
+		// Center the original content block when a larger digit adds height to the row.
+		// This keeps the selected line count and thumbnail size independent of the shortcut font.
+		const int topInset = m_hotKeyExtraHeight / 2;
+		rcText.top += m_windowDpi->Scale(1) + topInset;
+		rcText.bottom -= m_windowDpi->Scale(1) + (m_hotKeyExtraHeight - topInset);
 
 		if (m_showIfClipWasPasted &&
 			strSymbols.GetLength() > 0 &&
