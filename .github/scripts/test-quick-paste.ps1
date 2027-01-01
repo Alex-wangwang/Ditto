@@ -309,6 +309,46 @@ public static class QuickPasteProbe {
             throw new InvalidOperationException("Cannot read the test control's font");
         return font;
     }
+    [StructLayout(LayoutKind.Sequential, CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public struct RichEditFormat {
+        public uint Size, Mask, Effects; public int HeightTwips, OffsetTwips, TextColor;
+        public byte CharSet, PitchAndFamily;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string FaceName;
+        // CHARFORMATW ends at92 bytes, including two padding bytes after FaceName.
+        public ushort BasePadding, Weight; public short Spacing; public int BackColor, Locale, Reserved;
+        public short Style; public ushort Kerning; public byte UnderlineType, Animation, RevisionAuthor, UnderlineColor;
+    }
+    public static RichEditFormat ReadRichEditFormat(IntPtr edit, uint processId, bool selection) {
+        RequireWindow(edit,processId,"read isolated RichEdit character format");
+        if (!WindowClass(edit).StartsWith("RichEdit",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Character-format target is not the isolated RichEdit");
+        int size=Marshal.SizeOf(typeof(RichEditFormat));
+        if (size!=116 || Marshal.OffsetOf(typeof(RichEditFormat),"Weight").ToInt32()!=92)
+            throw new InvalidOperationException("Unexpected CHARFORMAT2W layout");
+        IntPtr process=OpenProcess(0x38,false,processId), buffer=IntPtr.Zero; bool queryMayStillBeRunning=false;
+        if (process==IntPtr.Zero) throw new InvalidOperationException("Cannot inspect isolated RichEdit format");
+        try {
+            byte[] bytes=new byte[size];UIntPtr transferred;
+            Array.Copy(BitConverter.GetBytes(size),bytes,4);
+            buffer=VirtualAllocEx(process,IntPtr.Zero,(UIntPtr)size,0x3000,4);
+            if (buffer==IntPtr.Zero || !WriteProcessMemory(process,buffer,bytes,(UIntPtr)size,out transferred) || transferred.ToUInt64()!=(ulong)size)
+                throw new InvalidOperationException("Cannot allocate isolated RichEdit format query");
+            queryMayStillBeRunning=true;
+            IntPtr mask=SendMessageBounded(edit,0x43A,selection?(IntPtr)1:IntPtr.Zero,buffer,"read actual RichEdit character format");
+            queryMayStillBeRunning=false;
+            if (!ReadProcessMemory(process,buffer,bytes,(UIntPtr)size,out transferred) || transferred.ToUInt64()!=(ulong)size)
+                throw new InvalidOperationException("Cannot read isolated RichEdit character format");
+            var pinned=GCHandle.Alloc(bytes,GCHandleType.Pinned);
+            try {
+                var format=(RichEditFormat)Marshal.PtrToStructure(pinned.AddrOfPinnedObject(),typeof(RichEditFormat));
+                if (format.Size!=(uint)size || format.Mask!=unchecked((uint)mask.ToInt64()))
+                    throw new InvalidOperationException("RichEdit character-format response is inconsistent");
+                return format;
+            } finally { pinned.Free(); }
+        } finally {
+            if (buffer!=IntPtr.Zero && !queryMayStillBeRunning) VirtualFreeEx(process,buffer,UIntPtr.Zero,0x8000);
+            CloseHandle(process);
+        }
+    }
     public sealed class WindowState {
         public long Window, Parent, Owner; public string Class; public int Style, ExtendedStyle;
         public bool Enabled; public Rect Bounds;
@@ -1280,16 +1320,47 @@ function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId,
         } while ($true)
         $dialog = [IntPtr]$candidates[0].window
         $edit = [IntPtr]$candidates[0].edit
-        $text = [QuickPasteProbe]::ReadTextBounded($edit,'read full-description synthetic plain text')
-        $expectedText = "Preview Alpha 第一条`r`nAlpha body 唯一内容 A"
-        if ($text -cne $expectedText) { throw 'Full description does not match the Unicode data fixture' }
-        $font = [QuickPasteProbe]::ReadFont($edit)
-        $listFont = [QuickPasteProbe]::ReadFont($List)
-        $fontFields = @('Height','Width','Escapement','Orientation','Weight','Italic','Underline','StrikeOut','CharSet','OutPrecision','ClipPrecision','Quality','PitchAndFamily','FaceName')
-        foreach ($field in $fontFields) { if ($font.$field -cne $listFont.$field) { throw "Plain full-description font differs from list in $field" } }
+        $result.window=$dialog.ToInt64();$result.edit=$edit.ToInt64()
+        $result.editClass=[QuickPasteProbe]::WindowClass($edit)
+        $result.openWindows=@([QuickPasteProbe]::VisibleWindowStates($ProcessId))
         $bounds = Get-ProbeRect $dialog
         $editBounds = Get-ProbeRect $edit
         $dpi = [QuickPasteProbe]::GetDpiForWindow($dialog)
+        $listDpi = [QuickPasteProbe]::GetDpiForWindow($List)
+        $result.bounds=$bounds;$result.editBounds=$editBounds;$result.actualDpi=$dpi;$result.listDpi=$listDpi
+        $text = [QuickPasteProbe]::ReadTextBounded($edit,'read full-description synthetic plain text')
+        $expectedText = "Preview Alpha 第一条`r`nAlpha body 唯一内容 A"
+        if ($text -cne $expectedText) { throw 'Full description does not match the Unicode data fixture' }
+        $listFont = [QuickPasteProbe]::ReadFont($List)
+        $result.text=$text;$result.expectedText=$expectedText;$result.listFont=$listFont
+        $expectedListHeight = -[int][math]::Floor(20*$listDpi/96+0.5)
+        if ($listFont.FaceName -cne 'Consolas' -or $listFont.Height -ne $expectedListHeight -or $listFont.Weight -ne 500) { throw 'Full-description fixture did not load its nondefault list font' }
+        # RichEdit exposes character formatting rather than a WM_GETFONT handle.
+        # WM_SETFONT normalizes LOGFONT weights below bold to400.
+        $result.fontReadMethod='EM_GETCHARFORMAT'
+        $result.defaultFormat=[QuickPasteProbe]::ReadRichEditFormat($edit,$ProcessId,$false)
+        $result.selectionFormat=[QuickPasteProbe]::ReadRichEditFormat($edit,$ProcessId,$true)
+        [uint32]$requiredMask=2822766607 # CFM_FACE|SIZE|WEIGHT|CHARSET and four style flags
+        $targetFontHeight=[int][math]::Floor(20*$dpi/96+0.5)
+        $expectedTwips=[int][math]::Round($targetFontHeight*1440.0/$dpi,0,[MidpointRounding]::AwayFromZero)
+        $expectedWeight=if ($listFont.Weight -ge 700) {700} else {400}
+        $expectedEffects=if ($listFont.Weight -ge 700) {1} else {0}
+        if ($listFont.Italic) {$expectedEffects=$expectedEffects -bor 2}
+        if ($listFont.Underline) {$expectedEffects=$expectedEffects -bor 4}
+        if ($listFont.StrikeOut) {$expectedEffects=$expectedEffects -bor 8}
+        foreach ($scope in 'defaultFormat','selectionFormat') {
+            $format=$result[$scope]
+            if ($format.Size -ne 116 -or ($format.Mask -band $requiredMask) -ne $requiredMask -or
+                $format.FaceName -cne $listFont.FaceName -or $format.HeightTwips -ne $expectedTwips -or
+                $format.Weight -ne $expectedWeight -or $format.CharSet -ne $listFont.CharSet -or
+                $format.PitchAndFamily -ne $listFont.PitchAndFamily -or ($format.Effects -band 15) -ne $expectedEffects -or
+                $format.OffsetTwips -ne 0 -or ($format.Mask -band 0x40000000) -eq 0 -or
+                ($format.Effects -band 0x40000000) -ne 0 -or $format.TextColor -ne $Spec.foreground) {
+                throw "Plain full-description $scope does not match the effective list font and configured text color"
+            }
+        }
+        $result.characterFieldsMatched=8
+        Save-PreviewCheckpoint 'description-font-checked'
         [int]$width = $bounds.Right-$bounds.Left
         [int]$height = $bounds.Bottom-$bounds.Top
         $radius = [math]::Min([int][math]::Floor($Spec.resolvedRadius*$dpi/96+0.5),[int][math]::Floor([math]::Min($width,$height)/2))
@@ -1311,7 +1382,6 @@ function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId,
         if (($afterBounds | ConvertTo-Json -Compress) -cne ($bounds | ConvertTo-Json -Compress) -or ($afterEditBounds | ConvertTo-Json -Compress) -cne ($editBounds | ConvertTo-Json -Compress) -or [QuickPasteProbe]::ReadTextBounded($edit,'confirm description text stayed stable during capture') -cne $text) { throw 'Full description changed during its pixel capture' }
         Save-PreviewSample $sample 'preview-description'
         $result.window=$dialog.ToInt64();$result.edit=$edit.ToInt64();$result.text=$text;$result.expectedText=$expectedText
-        $result.font=$font;$result.listFont=$listFont;$result.fontFieldsMatched=$fontFields.Count
         $result.actualDpi=$dpi;$result.bounds=$bounds;$result.width=$width;$result.height=$height
         $result.editBounds=$editBounds
         $result.logicalRadius=$Spec.resolvedRadius;$result.radiusPixels=$radius;$result.regionType=$regionType;$result.regionMatched=$regionMatched
@@ -1319,7 +1389,17 @@ function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId,
         $result.background=$Spec.background;$result.foreground=$Spec.foreground;$result.file='preview-description.png'
         $result.paintWait=$paint.evidence
         $result.passed=$true
-    } catch { $result.error=$_.Exception.ToString();$result.errorDetails=Get-PreviewFailureDetail $_;if ($_.Exception.Data.Contains('previewPaint')) { $result.paintWait=$_.Exception.Data['previewPaint'] };throw }
+    } catch {
+        $result.error=$_.Exception.ToString();$result.errorDetails=Get-PreviewFailureDetail $_
+        if ($_.Exception.Data.Contains('previewPaint')) { $result.paintWait=$_.Exception.Data['previewPaint'] }
+        try {
+            $result.failureWindows=@([QuickPasteProbe]::VisibleWindowStates($ProcessId))
+            if ($dialog -ne [IntPtr]::Zero -and [QuickPasteProbe]::IsWindowVisible($dialog)) {
+                $result.failureCapture=Save-PreviewJointDesktop @($dialog) $ProcessId 'preview-description-failed'
+            }
+        } catch { $result.failureCaptureError=$_.Exception.ToString() }
+        throw
+    }
     finally {
         try {
             if ($dialog -ne [IntPtr]::Zero -and [QuickPasteProbe]::IsWindowVisible($dialog)) {
