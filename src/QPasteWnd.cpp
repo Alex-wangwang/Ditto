@@ -236,7 +236,10 @@ BEGIN_MESSAGE_MAP(CQPasteWnd, CWndEx)
 	ON_COMMAND(ID_MENU_CONTAINSTEXTSEARCHONLY, OnMenuSimpleTextSearch)
 	//ON_WM_CTLCOLOR()
 	//ON_WM_ERASEBKGND()
-	//ON_WM_PAINT()
+	ON_WM_PAINT()
+	ON_WM_ENTERSIZEMOVE()
+	ON_WM_EXITSIZEMOVE()
+	ON_MESSAGE(WM_PRINTCLIENT, OnPrintClient)
 	ON_COMMAND(ID_QUICKOPTIONS_SHOWINTASKBAR, &CQPasteWnd::OnQuickoptionsShowintaskbar)
 	ON_COMMAND(ID_MENU_VIEWASQRCODE, &CQPasteWnd::OnMenuViewasqrcode)
 	ON_COMMAND(ID_EXPORT_EXPORTTOTEXTFILE, &CQPasteWnd::OnExportExporttotextfile)
@@ -397,7 +400,29 @@ HBRUSH CQPasteWnd::CtlColor(CDC* pDC, UINT nCtlColor)
 
 BOOL CQPasteWnd::Create(CRect rect, CWnd* pParentWnd)
 {
-	return CWndEx::Create(rect, pParentWnd);
+	wchar_t probe[2]{};
+	m_resizeProbeEnabled = ::GetEnvironmentVariableW(L"DITTO_QUICK_PASTE_PROBE", probe, 2) == 1 && probe[0] == L'1';
+	return CWndEx::Create(rect, pParentWnd, false);
+}
+
+// Only the isolated CI process opts into these integer counters. No clip data
+// or pointers are exposed, and ordinary application runs do not write properties.
+LRESULT CQPasteWnd::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
+{
+	if (m_resizeProbeEnabled)
+	{
+		static const UINT messages[] = { WM_SIZE, WM_PAINT, WM_ERASEBKGND, WM_NCPAINT, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE };
+		static const wchar_t* names[] = { L"Ditto.Probe.WM_SIZE", L"Ditto.Probe.WM_PAINT", L"Ditto.Probe.WM_ERASEBKGND",
+			L"Ditto.Probe.WM_NCPAINT", L"Ditto.Probe.WM_ENTERSIZEMOVE", L"Ditto.Probe.WM_EXITSIZEMOVE" };
+		for (size_t i = 0; i < _countof(messages); ++i)
+		{
+			if (message == messages[i])
+				::SetPropW(m_hWnd, names[i], reinterpret_cast<HANDLE>(++m_resizeProbeCounts[i]));
+			if (message == WM_NCDESTROY)
+				::RemovePropW(m_hWnd, names[i]);
+		}
+	}
+	return CWndEx::WindowProc(message, wParam, lParam);
 }
 
 int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
@@ -437,6 +462,7 @@ int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 		return -1;
 	}
 	m_lstHeader.SetDpiInfo(&m_DittoWindow.m_dpi);
+	m_lstHeader.SetBkColor(CGetSetOptions::m_Theme.MainWindowBG());
 	m_lstHeader.ShowWindow(SW_SHOW);
 
 	// Create modern scrollbar overlay (vertical)
@@ -762,9 +788,25 @@ void CQPasteWnd::OnSize(UINT nType, int cx, int cy)
 		return;
 	}
 
-	m_popupMsg.Hide();
-
+	if (!m_interactiveSizing)
+		m_popupMsg.Hide();
 	MoveControls();
+}
+
+void CQPasteWnd::OnEnterSizeMove()
+{
+	m_interactiveSizing = true;
+	m_popupMsg.Hide();
+	CWndEx::OnEnterSizeMove();
+}
+
+void CQPasteWnd::OnExitSizeMove()
+{
+	CWnd::OnExitSizeMove();
+	m_interactiveSizing = false;
+	MoveControls();
+	// Finish the last coalesced layout without exposing a separate erase pass.
+	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_NOERASE);
 }
 
 void CQPasteWnd::MoveControls()
@@ -778,9 +820,27 @@ void CQPasteWnd::MoveControls()
 
 	struct ControlLayout { CWnd* control; CRect bounds; };
 	std::vector<ControlLayout> controls;
-	auto placeControl = [&controls](CWnd& control, int x, int y, int width, int height)
+	std::vector<CWnd*> repaint;
+	auto showControl = [&repaint](CWnd& control, bool visible)
 	{
-		controls.push_back({ &control, CRect(x, y, x + max(0, width), y + max(0, height)) });
+		if (!control.GetSafeHwnd() || visible == ((control.GetStyle() & WS_VISIBLE) != 0))
+			return;
+		control.SetWindowPos(NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+			SWP_NOACTIVATE | SWP_NOREDRAW | (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+		if (visible)
+			repaint.push_back(&control);
+	};
+	auto placeControl = [this, &controls, &repaint](CWnd& control, int x, int y, int width, int height)
+	{
+		const CRect bounds(x, y, x + max(0, width), y + max(0, height));
+		CRect current;
+		control.GetWindowRect(current);
+		ScreenToClient(current);
+		if (current != bounds)
+		{
+			controls.push_back({ &control, bounds });
+			repaint.push_back(&control);
+		}
 	};
 
 	CRect crRect;
@@ -793,8 +853,8 @@ void CQPasteWnd::MoveControls()
 
 	if (theApp.m_GroupID > 0 && m_bShowStarredClips == false)
 	{
-		m_stGroup.ShowWindow(SW_SHOW);
-		m_BackButton.ShowWindow(SW_SHOW);
+		showControl(m_stGroup, true);
+		showControl(m_BackButton, true);
 
 		placeControl(m_BackButton, m_DittoWindow.m_dpi.Scale(2), m_DittoWindow.m_dpi.Scale(2), m_DittoWindow.m_dpi.Scale(16), m_DittoWindow.m_dpi.Scale(16));
 		placeControl(m_stGroup, m_DittoWindow.m_dpi.Scale(24), m_DittoWindow.m_dpi.Scale(2), cx - m_DittoWindow.m_dpi.Scale(20), m_DittoWindow.m_dpi.Scale(16));
@@ -803,8 +863,8 @@ void CQPasteWnd::MoveControls()
 	}
 	else
 	{
-		m_BackButton.ShowWindow(SW_HIDE);
-		m_stGroup.ShowWindow(SW_HIDE);
+		showControl(m_BackButton, false);
+		showControl(m_stGroup, false);
 	}
 
 	int searchRowStart = 33;
@@ -831,18 +891,18 @@ void CQPasteWnd::MoveControls()
 	if (m_noSearchResults &&
 		(m_strSearch != _T("") || m_bShowStarredClips))
 	{
-		m_lstHeader.ShowWindow(SW_HIDE);
-		m_noSearchResultsStatic.ShowWindow(SW_SHOW);
-		m_modernScrollBar.ShowWindow(SW_HIDE);
-		m_modernScrollBarHorz.ShowWindow(SW_HIDE);
+		showControl(m_lstHeader, false);
+		showControl(m_noSearchResultsStatic, true);
+		showControl(m_modernScrollBar, false);
+		showControl(m_modernScrollBarHorz, false);
 
 		auto border = m_DittoWindow.m_dpi.Scale(10);
 		placeControl(m_noSearchResultsStatic, border, topOfListBox + border, cx - border, cy - listBoxBottomOffset - topOfListBox + 1 - border);
 	}
 	else
 	{
-		m_lstHeader.ShowWindow(SW_SHOW);
-		m_noSearchResultsStatic.ShowWindow(SW_HIDE);
+		showControl(m_lstHeader, true);
+		showControl(m_noSearchResultsStatic, false);
 
 		placeControl(m_lstHeader, 0, topOfListBox, cx + extraSize, cy - listBoxBottomOffset - topOfListBox + extraSize + 1);
 	}
@@ -855,14 +915,14 @@ void CQPasteWnd::MoveControls()
 	/*if (CGetSetOptions::m_bShowPersistent &&
 		CGetSetOptions::m_bShowAlwaysOnTopWarning)
 	{
-		m_alwaysOnToWarningStatic.ShowWindow(SW_SHOW);
+		showControl(m_alwaysOnToWarningStatic, true);
 		m_alwaysOnToWarningStatic.MoveWindow(m_DittoWindow.m_dpi.Scale(2), cy - m_DittoWindow.m_dpi.Scale(18), cx - m_DittoWindow.m_dpi.Scale(4), m_DittoWindow.m_dpi.Scale(17));
 	}
 	else*/
 	{
-		m_alwaysOnToWarningStatic.ShowWindow(SW_HIDE);
+		showControl(m_alwaysOnToWarningStatic, false);
 	}
-	HDWP deferred = BeginDeferWindowPos(static_cast<int>(controls.size()));
+	HDWP deferred = controls.empty() ? NULL : BeginDeferWindowPos(static_cast<int>(controls.size()));
 	for (const auto& control : controls)
 	{
 		if (deferred == NULL)
@@ -871,7 +931,7 @@ void CQPasteWnd::MoveControls()
 		deferred = DeferWindowPos(deferred, control.control->GetSafeHwnd(), NULL,
 			r.left, r.top, r.Width(), r.Height(), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
 	}
-	const bool positioned = deferred != NULL && EndDeferWindowPos(deferred);
+	const bool positioned = controls.empty() || (deferred != NULL && EndDeferWindowPos(deferred));
 	if (!positioned)
 	{
 		// A failed batch discards earlier requests; apply all of them on fallback.
@@ -890,30 +950,36 @@ void CQPasteWnd::MoveControls()
 		{
 			if (CGetSetOptions::m_showScrollBar)
 			{
-				m_modernScrollBar.UpdateScrollBar(false);
-				m_modernScrollBar.Show(false);
-				m_modernScrollBarHorz.UpdateScrollBar(false);
-				m_modernScrollBarHorz.Show(false);
+				m_modernScrollBar.Show(false, false);
+				m_modernScrollBarHorz.Show(false, false);
 			}
 			else
 			{
 				m_modernScrollBar.UpdateScrollBar(false);
-				m_modernScrollBar.Hide(false);
+				m_modernScrollBar.Hide(false, false);
 				m_modernScrollBarHorz.UpdateScrollBar(false);
-				m_modernScrollBarHorz.Hide(false);
+				m_modernScrollBarHorz.Hide(false, false);
 			}
 		}
 		else
 		{
-			m_modernScrollBar.Hide(false);
-			m_modernScrollBarHorz.Hide(false);
+			m_modernScrollBar.Hide(false, false);
+			m_modernScrollBarHorz.Hide(false, false);
 		}
 	}
 	UpdateControlRegions();
 	m_movingControls = false;
-	// WS_CLIPCHILDREN protects the list while the parent clears exposed areas.
-	// The list's double buffer includes its background and owner-drawn rows.
-	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+	// Repaint completed layouts. Child buffers supply their own backgrounds;
+	// never erase the whole tree between two live resize frames.
+	for (CWnd* control : repaint)
+		control->Invalidate(FALSE);
+	m_lstHeader.Invalidate(FALSE); // Also repairs areas exposed by a hidden overlay.
+	if (CGetSetOptions::m_useModernScrollBar)
+	{
+		m_modernScrollBar.Invalidate(FALSE);
+		m_modernScrollBarHorz.Invalidate(FALSE);
+	}
+	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_NOCHILDREN | RDW_NOERASE);
 }
 
 void CQPasteWnd::OnSetFocus(CWnd* pOldWnd)
@@ -5716,6 +5782,7 @@ LRESULT CQPasteWnd::OnCancelFilter(WPARAM wParam, LPARAM lParam)
 
 LRESULT CQPasteWnd::OnPostOptions(WPARAM wParam, LPARAM lParam)
 {
+	m_lstHeader.SetBkColor(CGetSetOptions::m_Theme.MainWindowBG());
 	UpdateFont();
 	LoadShortcuts();
 
@@ -5726,8 +5793,10 @@ LRESULT CQPasteWnd::OnPostOptions(WPARAM wParam, LPARAM lParam)
 	SetCurrentTransparency();
 	UpdateWindowCorners();
 	MoveControls();
+	RefreshScrollBarColors();
+	m_search.Invalidate(FALSE);
 	m_lstHeader.Invalidate(FALSE);
-	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_NOERASE);
 
 	if (CGetSetOptions::m_tooltipTimeout > 0 ||
 		CGetSetOptions::m_tooltipTimeout == -1)
@@ -6789,26 +6858,21 @@ LRESULT CQPasteWnd::OnSelectAll(WPARAM wParam, LPARAM lParam)
 
 LRESULT CQPasteWnd::OnShowHideScrollBar(WPARAM wParam, LPARAM lParam)
 {
-	if (wParam == 1)
+	const bool show = wParam == 1;
+	if (m_showScrollBars != show)
 	{
-		Log(_T("OnShowHideScrollBar Showing ScrollBars"));
-		m_showScrollBars = true;
+		m_showScrollBars = show;
 		MoveControls();
 	}
-	else
-	{
-		Log(_T("OnShowHideScrollBar Hiding ScrollBars"));
-
-		m_showScrollBars = false;
-		MoveControls();
-	}
-
 	return 1;
 }
 
 LRESULT CQPasteWnd::OnUpdateScrollBar(WPARAM wParam, LPARAM lParam)
 {
-	// Update modern scrollbar position when list scrolls (only if enabled)
+	// Queued list notifications must not resurrect overlays over empty results.
+	if (!m_lstHeader.IsWindowVisible())
+		return 0;
+	// Update modern scrollbar position when list scrolls (only if enabled).
 	if (CGetSetOptions::m_useModernScrollBar)
 	{
 		if (wParam == TRUE)
@@ -6852,38 +6916,87 @@ LRESULT CQPasteWnd::OnUpdateScrollBar(WPARAM wParam, LPARAM lParam)
 //	return hbr;
 //}
 
-//void CQPasteWnd::OnPaint()
-//{
-//	/*CBrush brush;
-//	brush.CreateSolidBrush(COLORREF(RGB(255, 0, 0)));
-//
-//	CRect clientRect;
-//	GetClientRect(clientRect);
-//
-//	CPaintDC dc(this);
-//	dc.FillRect(clientRect, &brush);*/
-//
-//	
-//		CQPasteWnd::OnPaint();
-//	
-//}
+void CQPasteWnd::PaintBackground(CDC& dc)
+{
+	CRect rect;
+	GetClientRect(rect);
+	if (rect.IsRectEmpty())
+		return;
+	CDC buffer;
+	bool painted = false;
+	if (buffer.CreateCompatibleDC(&dc))
+	{
+		if (!m_backgroundBitmap.GetSafeHandle() || m_backgroundSize.cx < rect.Width() || m_backgroundSize.cy < rect.Height())
+		{
+			const CSize capacity(max(m_backgroundSize.cx, ((rect.Width() + 127) / 128) * 128),
+				max(m_backgroundSize.cy, ((rect.Height() + 127) / 128) * 128));
+			CBitmap bitmap;
+			if (bitmap.CreateCompatibleBitmap(&dc, capacity.cx, capacity.cy))
+			{
+				m_backgroundBitmap.DeleteObject();
+				m_backgroundBitmap.Attach(bitmap.Detach());
+				m_backgroundSize = capacity;
+			}
+		}
+		if (m_backgroundBitmap.GetSafeHandle() && m_backgroundSize.cx >= rect.Width() && m_backgroundSize.cy >= rect.Height())
+		{
+			CBitmap* previous = buffer.SelectObject(&m_backgroundBitmap);
+			if (previous != NULL)
+			{
+				buffer.FillSolidRect(rect, CGetSetOptions::m_Theme.MainWindowBG());
+				if (m_DittoWindow.m_cornerRadius > 0)
+					m_DittoWindow.DrawWindowBorder(buffer, this, true);
+				painted = dc.BitBlt(0, 0, rect.Width(), rect.Height(), &buffer, 0, 0, SRCCOPY) != FALSE;
+				buffer.SelectObject(previous);
+			}
+		}
+	}
+	if (!painted)
+	{
+		dc.FillSolidRect(rect, CGetSetOptions::m_Theme.MainWindowBG());
+		if (m_DittoWindow.m_cornerRadius > 0)
+			m_DittoWindow.DrawWindowBorder(dc, this, true);
+	}
+}
+
+void CQPasteWnd::OnPaint()
+{
+	CPaintDC dc(this);
+	PaintBackground(dc);
+}
+
+LRESULT CQPasteWnd::OnPrintClient(WPARAM wParam, LPARAM lParam)
+{
+	if (wParam == 0)
+		return 0;
+	CDC* dc = CDC::FromHandle(reinterpret_cast<HDC>(wParam));
+	const int saved = dc->SaveDC();
+	if (saved == 0)
+		return 0;
+	CRect client;
+	GetClientRect(client);
+	dc->IntersectClipRect(client);
+	CRgn region;
+	if (region.CreateRectRgn(0, 0, 0, 0) && GetWindowRgn(region) != ERROR)
+	{
+		CRect window;
+		GetWindowRect(window);
+		CPoint origin(0, 0);
+		ClientToScreen(&origin);
+		CPoint offset(window.left - origin.x, window.top - origin.y);
+		dc->LPtoDP(&offset); // WM_PRINT may share a DC with a translated viewport.
+		region.OffsetRgn(offset.x, offset.y);
+		dc->SelectClipRgn(&region, RGN_AND);
+	}
+	PaintBackground(*dc);
+	dc->RestoreDC(saved);
+	return 0;
+}
 
 BOOL CQPasteWnd::OnEraseBkgnd(CDC* pDC)
 {
-	CRect rect;
-	GetClientRect(&rect);
-	CBrush myBrush(CGetSetOptions::m_Theme.MainWindowBG());    // dialog background color
-	CBrush* pOld = pDC->SelectObject(&myBrush);
-	BOOL bRes = pDC->PatBlt(0, 0, rect.Width(), rect.Height(), PATCOPY);
-	pDC->SelectObject(pOld);    // restore old brush
-	if (m_DittoWindow.m_cornerRadius > 0)
-		m_DittoWindow.DrawWindowBorder(*pDC, this, true);
-	return bRes;                       // CDialog::OnEraseBkgnd(pDC);
-
-	//return TRUE;
-	// TODO: Add your message handler code here and/or call default
-
-	//return CWndEx::OnEraseBkgnd(pDC);
+	// The paint/print path emits background and client-side border together.
+	return TRUE;
 }
 
 void CQPasteWnd::OnQuickoptionsShowintaskbar()
@@ -8266,6 +8379,7 @@ void CQPasteWnd::RefreshScrollBarColors()
 
 void CQPasteWnd::RefreshThemeColors()
 {
+	m_lstHeader.SetBkColor(CGetSetOptions::m_Theme.MainWindowBG());
 	// Refresh caption bar colors
 	SetCaptionColorActive(CGetSetOptions::m_bShowPersistent, theApp.GetConnectCV());
 	SetCaptionOn(CGetSetOptions::GetCaptionPos(), true, CGetSetOptions::m_Theme.GetCaptionSize(), CGetSetOptions::m_Theme.GetCaptionFontSize());

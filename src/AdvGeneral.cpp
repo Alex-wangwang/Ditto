@@ -164,6 +164,7 @@ END_MESSAGE_MAP()
 #define SETTING_USE_MODERN_SCROLLBAR 110
 #define SETTING_ENFORCE_CLIPBOARD_IGNORE_FORMATS 111
 #define SETTING_QUICK_PASTE_CORNER_RADIUS 112
+#define SETTING_UI_COLOR_FIRST 200
 
 BOOL CAdvGeneral::OnInitDialog()
 {
@@ -378,6 +379,8 @@ BOOL CAdvGeneral::OnInitDialog()
 	AddTrueFalse(pGroupTest, _T("Write debug to file"), CGetSetOptions::GetEnableDebugLogging(), SETTING_DEBUG_TO_FILE);
 	AddTrueFalse(pGroupTest, _T("Write debug to OutputDebugString"), CGetSetOptions::GetEnableDebugLogging(), SETTING_DEBUG_TO_OUTPUT_STRING);
 
+	AddUiColorProperties();
+
 	CMFCPropertyGridProperty * regexFilterGroup = new CMFCPropertyGridProperty(_T("Exclude clips by Regular Expressions"));
 	m_propertyGrid.AddProperty(regexFilterGroup);
 
@@ -434,6 +437,48 @@ void CAdvGeneral::AddTrueFalse(CMFCPropertyGridProperty * pGroupTest, CString de
 	pGroupTest->AddSubItem(pCombo);
 }
 
+void CAdvGeneral::AddUiColorProperties()
+{
+	const LPCTSTR names[] = {
+		_T("Pasted indicator"),
+		_T("Search match highlight"),
+		_T("Search box focus border"),
+		_T("Selected row background"),
+		_T("Selected row text"),
+		_T("Inactive selected row background"),
+		_T("Inactive selected row text"),
+		_T("Shortcut number divider"),
+		_T("Scroll bar thumb"),
+		_T("Scroll bar thumb hover"),
+		_T("Scroll bar track"),
+		_T("Star / never auto-delete icon"),
+		_T("Sticky clip icon"),
+		_T("Shortcut key icon"),
+		_T("Group icon"),
+		_T("In-group icon"),
+	};
+	static_assert(_countof(names) == static_cast<size_t>(UiColor::Count), "Every marker color needs an editor");
+	auto group = new CMFCPropertyGridProperty(_T("Interface marker colors"));
+	m_propertyGrid.AddProperty(group);
+	const CString description = theApp.m_Language.GetString(_T("AdvancedColorDescription"),
+		_T("Choose a color or enter six hexadecimal digits RRGGBB. Use the automatic palette button to restore the theme color. Changes apply when you click OK."));
+	for (int index = 0; index < static_cast<int>(UiColor::Count); ++index)
+	{
+		const auto color = static_cast<UiColor>(index);
+		const bool icon = color >= UiColor::StarIcon;
+		auto property = new CMFCPropertyGridColorProperty(names[index],
+			CGetSetOptions::GetUiColorOverride(color), NULL, description, SETTING_UI_COLOR_FIRST + index);
+		const CString automatic = icon
+			? theApp.m_Language.GetString(_T("AdvancedColorOriginalIcon"), _T("Original icon / restore"))
+			: theApp.m_Language.GetString(_T("AdvancedColorFollowTheme"), _T("Follow theme / restore"));
+		const COLORREF themeColor = CGetSetOptions::m_Theme.GetUiColorDefault(color);
+		property->EnableAutomaticButton(automatic, themeColor == CLR_NONE ? RGB(127, 127, 127) : themeColor, TRUE);
+		property->EnableOtherButton(theApp.m_Language.GetString(_T("AdvancedColorOther"), _T("Other colors...")));
+		property->SetColumnsNumber(8);
+		group->AddSubItem(property);
+	}
+}
+
 void CAdvGeneral::LocalizeProperties()
 {
 	m_englishNames.RemoveAll();
@@ -445,6 +490,10 @@ void CAdvGeneral::LocalizeProperties()
 		if (groupName == _T("Ditto"))
 		{
 			group->SetName(theApp.m_Language.GetString(_T("AdvancedGeneralGroup"), groupName), FALSE);
+		}
+		else if (groupName == _T("Interface marker colors"))
+		{
+			group->SetName(theApp.m_Language.GetString(_T("AdvancedColorGroup"), groupName), FALSE);
 		}
 		else if (groupName == _T("Exclude clips by Regular Expressions"))
 		{
@@ -493,6 +542,8 @@ void CAdvGeneral::LocalizeProperties()
 
 void CAdvGeneral::OnBnClickedOk()
 {
+	if (!m_propertyGrid.EndEditItem())
+		return;
 	const CString trueText = theApp.m_Language.GetString(_T("AdvancedTrue"), _T("True"));
 	int topLevelCount = m_propertyGrid.GetPropertyCount();
 	for (int topLevel = 0; topLevel < topLevelCount; topLevel++)
@@ -501,6 +552,19 @@ void CAdvGeneral::OnBnClickedOk()
 		for (int row = 0; row < count; row++)
 		{
 			CMFCPropertyGridProperty* prop = m_propertyGrid.GetProperty(topLevel)->GetSubItem(row);
+
+			const int settingId = static_cast<int>(prop->GetData());
+			if (settingId >= SETTING_UI_COLOR_FIRST && settingId < SETTING_UI_COLOR_FIRST + static_cast<int>(UiColor::Count))
+			{
+				const auto color = static_cast<UiColor>(settingId - SETTING_UI_COLOR_FIRST);
+				const COLORREF value = static_cast<CMFCPropertyGridColorProperty*>(prop)->GetColor();
+				if (value != CGetSetOptions::GetUiColorOverride(color) && !CGetSetOptions::SetUiColorOverride(color, value))
+				{
+					AfxMessageBox(theApp.m_Language.GetString(_T("AdvancedColorSaveFailed"), _T("Unable to save the marker color. Check that the settings location is writable.")));
+					return;
+				}
+				continue;
+			}
 
 			COleVariant i = prop->GetValue();
 			LPVARIANT pNewValue = (LPVARIANT)i;

@@ -20,6 +20,31 @@ CTheme::~CTheme(void)
 }
 
 
+COLORREF CTheme::GetUiColor(UiColor color) const
+{
+	const COLORREF value = CGetSetOptions::GetUiColorOverride(color);
+	return value == CLR_NONE ? GetUiColorDefault(color) : value;
+}
+
+COLORREF CTheme::GetUiColorDefault(UiColor color) const
+{
+	switch (color)
+	{
+	case UiColor::ClipPasted: return m_clipPastedColor;
+	case UiColor::SearchMatch: return m_searchTextHighlight;
+	case UiColor::SearchFocusBorder: return m_searchTextBoxFocusBorder;
+	case UiColor::SelectedBG: return m_ListBoxSelectedBG;
+	case UiColor::SelectedText: return m_ListBoxSelectedText;
+	case UiColor::InactiveSelectedBG: return m_ListBoxSelectedNoFocusBG;
+	case UiColor::InactiveSelectedText: return m_ListBoxSelectedNoFocusText;
+	case UiColor::IndexDivider: return m_listSmallQuickPasteIndexColor;
+	case UiColor::ScrollThumb: return m_scrollBarThumb;
+	case UiColor::ScrollThumbHover: return m_scrollBarThumbHover;
+	case UiColor::ScrollTrack: return m_scrollBarTrack;
+	default: return CLR_NONE; // Icons retain their original PNG colors.
+	}
+}
+
 void CTheme::LoadDefaults()
 {
 	m_CaptionLeft = RGB(255, 255, 255);
@@ -167,6 +192,7 @@ bool CTheme::Load(CString csTheme, bool bHeaderOnly, bool bCheckLastWriteTime)
 	LoadColor(ItemHeader, "ListBoxSelectedText", m_ListBoxSelectedText);
 	LoadColor(ItemHeader, "ListBoxSelectedNoFocusText", m_ListBoxSelectedNoFocusText);
 	LoadColor(ItemHeader, "ClipPastedColor", m_clipPastedColor);
+	LoadColor(ItemHeader, "ListSmallQuickPasteIndexColor", m_listSmallQuickPasteIndexColor);
 	LoadColor(ItemHeader, "MainWindowBG", m_mainWindowBG);
 	LoadColor(ItemHeader, "SearchTextBoxFocusBG", m_searchTextBoxFocusBG);
 	LoadColor(ItemHeader, "SearchTextBoxFocusText", m_searchTextBoxFocusText);

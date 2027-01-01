@@ -39,6 +39,34 @@ static char THIS_FILE[] = __FILE__;
 #define M_PI 3.14159265358979323846
 #endif
 
+void CQuickPasteStatusImage::DrawStatus(CDC* dc, int x, int y, COLORREF color)
+{
+	if (m_pStdImage == NULL || m_pStdImage->m_pBitmap == NULL)
+		return;
+	auto image = m_pStdImage->m_pBitmap;
+	const int width = static_cast<int>(image->GetWidth());
+	const int height = static_cast<int>(image->GetHeight());
+	Gdiplus::Graphics graphics(dc->GetSafeHdc());
+	if (color == CLR_NONE)
+	{
+		graphics.DrawImage(image, x, y, width, height);
+		return;
+	}
+
+	// Replace RGB only. The source alpha, including antialiased edges, is unchanged.
+	const Gdiplus::ColorMatrix matrix = {{
+		{0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0},
+		{0, 0, 0, 1, 0},
+		{GetRValue(color) / 255.0f, GetGValue(color) / 255.0f, GetBValue(color) / 255.0f, 0, 1}
+	}};
+	Gdiplus::ImageAttributes attributes;
+	attributes.SetColorMatrix(&matrix);
+	graphics.DrawImage(image, Gdiplus::Rect(x, y, width, height),
+		0, 0, width, height, Gdiplus::UnitPixel, &attributes);
+}
+
 // Static map to hold W3C color names and their RGB values
 static std::map<CString, COLORREF> g_colorNameMap;
 static CMutex g_colorNameMapMutex;
@@ -572,23 +600,23 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
 		{
 			if (strSymbols.Find(_T("<group>")) >= 0) //group
 			{
-				m_groupFolder.Draw(pDC, *m_windowDpi, this, rcText.left, rcText.top, false, false);
+				m_groupFolder.DrawStatus(pDC, rcText.left, rcText.top, CGetSetOptions::GetUiColorOverride(UiColor::GroupIcon));
 				rcText.left += m_groupFolder.ImageWidth() + m_windowDpi->Scale(2);
 			}
 			if (strSymbols.Find(_T("<noautodelete>")) >= 0) //don't auto delete
 			{
-				m_dontDeleteImage.Draw(pDC, *m_windowDpi, this, rcText.left, rcText.top, false, false);
+				m_dontDeleteImage.DrawStatus(pDC, rcText.left, rcText.top, CGetSetOptions::GetUiColorOverride(UiColor::StarIcon));
 				rcText.left += m_dontDeleteImage.ImageWidth() + m_windowDpi->Scale(2);
 			}
 			if (strSymbols.Find(_T("<shortcut>")) >= 0) // has shortcut
 			{
-				m_shortCutImage.Draw(pDC, *m_windowDpi, this, rcText.left, rcText.top, false, false);
+				m_shortCutImage.DrawStatus(pDC, rcText.left, rcText.top, CGetSetOptions::GetUiColorOverride(UiColor::ShortcutIcon));
 				rcText.left += m_shortCutImage.ImageWidth() + m_windowDpi->Scale(2);
 			}
 			if (drawInGroupIcon &&
 				strSymbols.Find(_T("<ingroup>")) >= 0) // in group
 			{
-				m_inFolderImage.Draw(pDC, *m_windowDpi, this, rcText.left, rcText.top, false, false);
+				m_inFolderImage.DrawStatus(pDC, rcText.left, rcText.top, CGetSetOptions::GetUiColorOverride(UiColor::InGroupIcon));
 				rcText.left += m_inFolderImage.ImageWidth() + m_windowDpi->Scale(2);
 			}
 			if (strSymbols.Find(_T("<qpastetext>")) >= 0) // has quick paste text
@@ -596,7 +624,7 @@ void CQListCtrl::OnCustomdrawList(NMHDR* pNMHDR, LRESULT* pResult)
 			}
 			if (strSymbols.Find(_T("<sticky>")) >= 0) //sticky clip
 			{
-				m_stickyImage.Draw(pDC, *m_windowDpi, this, rcText.left, rcText.top, false, false);
+				m_stickyImage.DrawStatus(pDC, rcText.left, rcText.top, CGetSetOptions::GetUiColorOverride(UiColor::StickyIcon));
 				rcText.left += m_stickyImage.ImageWidth() + m_windowDpi->Scale(2);
 			}
 		}
@@ -1187,29 +1215,9 @@ void CQListCtrl::OnSysKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 
 BOOL CQListCtrl::OnEraseBkgnd(CDC* pDC)
 {
-
-	CRect rect;
-	GetClientRect(&rect);
-	CBrush myBrush(CGetSetOptions::m_Theme.MainWindowBG());    // dialog background color
-	CBrush* pOld = pDC->SelectObject(&myBrush);
-	BOOL bRes = pDC->PatBlt(0, 0, rect.Width(), rect.Height(), PATCOPY);
-	pDC->SelectObject(pOld);    // restore old brush
-	return bRes;                       // CDialog::OnEraseBkgnd(pDC);
-
-	// Simply returning TRUE seems OK since we do custom item
-	//	painting.  However, there is a pixel buffer around the
-	//	border of this control (not within the item rects)
-	//	which becomes visually corrupt if it is not erased.
-
-	// In most cases, I do not notice the erasure, so I have kept
-	//	the call to CListCtrl::OnEraseBkgnd(pDC);
-
-	// However, for some reason, bulk erasure is very noticeable when
-	//	shift-scrolling the page to select a block of items, so
-	//	I made a special case for that:
-	//if(GetSelectedCount() >= 2)
-	//	return TRUE;
-	//return CListCtrl::OnEraseBkgnd(pDC);
+	// The native double-buffered list fills exposed/empty space with SetBkColor.
+	// A separate client-wide PatBlt here presents a blank frame during resizing.
+	return CListCtrl::OnEraseBkgnd(pDC);
 }
 
 BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)

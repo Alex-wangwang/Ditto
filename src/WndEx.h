@@ -32,6 +32,7 @@ public:
 	//{{AFX_VIRTUAL(CWndEx)
 	public:
 	virtual BOOL Create(const CRect& crStart, CWnd* pParentWnd);
+	BOOL Create(const CRect& crStart, CWnd* pParentWnd, bool redrawOnResize);
 	virtual BOOL PreTranslateMessage(MSG* pMsg);
 	//}}AFX_VIRTUAL
 

@@ -72,23 +72,31 @@ END_MESSAGE_MAP()
 
 BOOL CWndEx::Create(const CRect& crStart, CWnd* pParentWnd)
 {
-	WNDCLASS wc;	
-	wc.style = CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW;
+	return Create(crStart, pParentWnd, true);
+}
+
+BOOL CWndEx::Create(const CRect& crStart, CWnd* pParentWnd, bool redrawOnResize)
+{
+	LPCTSTR className = redrawOnResize ? _T("QPasteClass") : _T("QPasteResizeClass");
+	WNDCLASS wc;
+	wc.style = CS_DBLCLKS;
+	if (redrawOnResize)
+		wc.style |= CS_HREDRAW | CS_VREDRAW;
 	wc.lpfnWndProc = AfxWndProc;
 	wc.cbClsExtra = 0;
 	wc.cbWndExtra = 0;
 	wc.hInstance = AfxGetInstanceHandle();
 	wc.hIcon = NULL;
 	wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-	wc.hbrBackground = (HBRUSH) GetStockObject(WHITE_BRUSH);
+	wc.hbrBackground = redrawOnResize ? (HBRUSH) GetStockObject(WHITE_BRUSH) : NULL;
 	wc.lpszMenuName =  NULL;
-	wc.lpszClassName = _T("QPasteClass");
+	wc.lpszClassName = className;
 	
 	// Create the QPaste window class
 	if (!AfxRegisterClass(&wc))
 		return FALSE;		
 	
-	return CWndEx::CreateEx(0, _T("QPasteClass"), _T("Quick Paste"), WS_POPUP,
+	return CWndEx::CreateEx(0, className, _T("Quick Paste"), WS_POPUP,
 		crStart, pParentWnd, 0);
 }
 

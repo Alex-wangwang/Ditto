@@ -114,6 +114,7 @@ public:
 public:
     virtual BOOL Create(CRect rect, CWnd *pParentWnd);
     virtual BOOL PreTranslateMessage(MSG *pMsg);
+	virtual LRESULT WindowProc(UINT message, WPARAM wParam, LPARAM lParam);
 
 	bool CheckActions(MSG * pMsg);
 
@@ -353,6 +354,12 @@ private:
 	CSize m_cornerRegionSize{ 0, 0 };
 	int m_cornerRegionRadius = -1;
 	bool m_movingControls = false;
+	bool m_interactiveSizing = false;
+	bool m_resizeProbeEnabled = false;
+	UINT_PTR m_resizeProbeCounts[6]{};
+	void PaintBackground(CDC& dc);
+	CBitmap m_backgroundBitmap;
+	CSize m_backgroundSize{ 0, 0 };
 
     // Generated message map functions
 protected:
@@ -360,6 +367,10 @@ protected:
     DECLARE_MESSAGE_MAP()
 	afx_msg int OnCreate(LPCREATESTRUCT lpCreateStruct);
     afx_msg void OnSize(UINT nType, int cx, int cy);
+	afx_msg void OnEnterSizeMove();
+	afx_msg void OnExitSizeMove();
+	afx_msg void OnPaint();
+	afx_msg LRESULT OnPrintClient(WPARAM wParam, LPARAM lParam);
     afx_msg void OnSetFocus(CWnd *pOldWnd);
 	afx_msg void OnKillFocus(CWnd *pOldWnd);
     afx_msg void OnActivate(UINT nState, CWnd *pWndOther, BOOL bMinimized);

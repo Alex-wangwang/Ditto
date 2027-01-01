@@ -73,6 +73,13 @@ public:
 
 typedef CMap<long, long, CClipFormat, CClipFormat&> CMapIDtoCF;
 
+// List-only coloring keeps every original PNG and its DPI-specific alpha mask intact.
+class CQuickPasteStatusImage : public CGdiImageDrawer
+{
+public:
+	void DrawStatus(CDC* dc, int x, int y, COLORREF color);
+};
+
 class CQListCtrl : public CListCtrl
 {
 // Construction
@@ -191,11 +198,11 @@ protected:
 	int m_linesPerRow;
 	DWORD m_mouseOverScrollAreaStart;
 	bool m_timerToHideScrollAreaSet;
-	CGdiImageDrawer m_groupFolder;
-	CGdiImageDrawer m_dontDeleteImage;
-	CGdiImageDrawer m_inFolderImage;
-	CGdiImageDrawer m_shortCutImage;
-	CGdiImageDrawer m_stickyImage;
+	CQuickPasteStatusImage m_groupFolder;
+	CQuickPasteStatusImage m_dontDeleteImage;
+	CQuickPasteStatusImage m_inFolderImage;
+	CQuickPasteStatusImage m_shortCutImage;
+	CQuickPasteStatusImage m_stickyImage;
 	int m_rowHeight;
 	CString m_searchText;
 	BOOL m_showIfClipWasPasted;

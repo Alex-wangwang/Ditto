@@ -3,10 +3,16 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     (Get-Process -Name Ditto -ErrorAction SilentlyContinue)) { throw 'Expected an isolated GitHub runner' }
 
+# Enable read-only paint counters only in these disposable test processes.
+$env:DITTO_QUICK_PASTE_PROBE = '1'
+
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
 public static class QuickPasteProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
@@ -35,6 +41,26 @@ public static class QuickPasteProbe {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr SendText(IntPtr hwnd, int msg, IntPtr wp, string text);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool paint);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr hwnd, string name);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool GdiFlush();
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapInfo info, uint usage, out IntPtr bits, IntPtr section, uint offset);
+    [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr dest, int x, int y, int w, int h, IntPtr source, int sx, int sy, int sw, int sh, uint operation);
+    [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)] struct Input { public uint Type; public MouseInput Mouse; }
+    [StructLayout(LayoutKind.Sequential)] struct BitmapInfo {
+        public uint Size; public int Width, Height; public ushort Planes, BitCount;
+        public uint Compression, SizeImage; public int XPelsPerMeter, YPelsPerMeter; public uint ClrUsed, ClrImportant;
+    }
     [DllImport("user32.dll")] public static extern int GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern int GetWindowRgn(IntPtr hwnd, IntPtr region);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
@@ -98,6 +124,11 @@ public static class QuickPasteProbe {
         EnumChildWindows(window, (hwnd, data) => { if (GetDlgCtrlID(hwnd) == id && IsWindowVisible(hwnd)) { result = hwnd; return false; } return true; }, IntPtr.Zero);
         return result;
     }
+    public static IntPtr FindVisibleEdit(IntPtr window) {
+        IntPtr result = IntPtr.Zero;
+        EnumChildWindows(window, (hwnd, data) => { if (WindowClass(hwnd) == "Edit" && IsWindowVisible(hwnd)) { result = hwnd; return false; } return true; }, IntPtr.Zero);
+        return result;
+    }
     public static int[] CheckBorder(byte[] pixels, int stride, int width, int height, int radius, IntPtr outer, IntPtr inner) {
         int reference = (height / 2) * stride, count = 0, mismatches = 0;
         for (int y = 0; y < height; ++y) {
@@ -111,12 +142,212 @@ public static class QuickPasteProbe {
         }
         return new int[] { count, mismatches };
     }
+    public sealed class DesktopFrame {
+        public long ElapsedMs; public int WindowWidth, WindowHeight, Edges;
+        public int WindowEdges, NonClientEdges, BottomEdges; public byte[] WindowPixels;
+        public int WindowStride; public byte[] WindowNativePixels;
+        public int Width = 192, Height = 144; public byte[] Pixels;
+    }
+    public sealed class DragResult {
+        public int HitTest, MaxWidthChange, MaxHeightChange; public long DurationMs;
+        public Rect Before, After; public DesktopFrame Baseline; public DesktopFrame[] Frames;
+        public Dictionary<string, long> MessageDeltas = new Dictionary<string, long>();
+    }
+    static readonly string[] ProbeMessages = { "WM_SIZE", "WM_PAINT", "WM_ERASEBKGND", "WM_NCPAINT", "WM_ENTERSIZEMOVE", "WM_EXITSIZEMOVE" };
+    static void MouseButton(uint flags) {
+        Input[] input = { new Input { Mouse = new MouseInput { Flags = flags } } };
+        if (SendInput(1, input, Marshal.SizeOf(typeof(Input))) != 1) throw new InvalidOperationException("SendInput failed on the isolated runner desktop");
+    }
+    static DesktopFrame CaptureListDesktop(IntPtr window, IntPtr list, Stopwatch clock) {
+        Rect bounds, outer;
+        if (!GetWindowRect(list, out bounds) || !GetWindowRect(window, out outer)) throw new InvalidOperationException("Cannot read the isolated test window bounds");
+        // This is a desktop capture, not WM_PRINT. Capture only the test list.
+        // An 8px inset exceeds the 4px maximum mouse step and excludes its frame.
+        int sourceWidth = Math.Min(320, bounds.Right - bounds.Left - 16);
+        int sourceHeight = Math.Min(240, bounds.Bottom - bounds.Top - 16);
+        if (sourceWidth < 80 || sourceHeight < 80) throw new InvalidOperationException("Test list too small for desktop sampling");
+        DesktopFrame frame = new DesktopFrame { ElapsedMs = clock.ElapsedMilliseconds, WindowWidth = outer.Right - outer.Left, WindowHeight = outer.Bottom - outer.Top };
+        BitmapInfo info = new BitmapInfo { Size = 40, Width = frame.Width, Height = -frame.Height, Planes = 1, BitCount = 24 };
+        IntPtr screen = GetDC(IntPtr.Zero), memory = IntPtr.Zero, bitmap = IntPtr.Zero, previous = IntPtr.Zero, bits;
+        try {
+            memory = CreateCompatibleDC(screen);
+            bitmap = CreateDIBSection(screen, ref info, 0, out bits, IntPtr.Zero, 0);
+            if (screen == IntPtr.Zero || memory == IntPtr.Zero || bitmap == IntPtr.Zero) throw new InvalidOperationException("Cannot allocate desktop sample");
+            previous = SelectObject(memory, bitmap);
+            if (!StretchBlt(memory, 0, 0, frame.Width, frame.Height, screen, bounds.Left + 8, bounds.Top + 8, sourceWidth, sourceHeight, 0x00CC0020))
+                throw new InvalidOperationException("Desktop capture failed");
+            GdiFlush();
+            frame.Pixels = new byte[frame.Width * frame.Height * 3]; // 192px rows have no padding.
+            Marshal.Copy(bits, frame.Pixels, 0, frame.Pixels.Length);
+            frame.Edges = CountDesktopEdges(frame.Pixels, frame.Width, frame.Height);
+            CaptureWindowDesktop(window, list, frame);
+            return frame;
+        } finally {
+            if (previous != IntPtr.Zero) SelectObject(memory, previous);
+            if (bitmap != IntPtr.Zero) DeleteObject(bitmap);
+            if (memory != IntPtr.Zero) DeleteDC(memory);
+            if (screen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screen);
+        }
+    }
+    static void CaptureWindowDesktop(IntPtr window, IntPtr list, DesktopFrame frame, bool keepNative = false) {
+        Rect bounds, client, listBounds; Point origin = new Point();
+        if (!GetWindowRect(window, out bounds) || !GetWindowRect(list, out listBounds) ||
+            !GetClientRect(window, out client) || !ClientToScreen(window, ref origin))
+            throw new InvalidOperationException("Cannot locate whole-window desktop sample regions");
+        int width = bounds.Right - bounds.Left, height = bounds.Bottom - bounds.Top, stride = (width * 3 + 3) & ~3;
+        BitmapInfo nativeInfo = new BitmapInfo { Size = 40, Width = width, Height = -height, Planes = 1, BitCount = 24 };
+        BitmapInfo previewInfo = new BitmapInfo { Size = 40, Width = 192, Height = -256, Planes = 1, BitCount = 24 };
+        IntPtr screen = GetDC(IntPtr.Zero), nativeDC = IntPtr.Zero, previewDC = IntPtr.Zero;
+        IntPtr nativeBitmap = IntPtr.Zero, previewBitmap = IntPtr.Zero, nativePrevious = IntPtr.Zero, previewPrevious = IntPtr.Zero;
+        IntPtr region = CreateRectRgn(0, 0, 0, 0), nativeBits, previewBits;
+        try {
+            nativeDC = CreateCompatibleDC(screen); previewDC = CreateCompatibleDC(screen);
+            nativeBitmap = CreateDIBSection(screen, ref nativeInfo, 0, out nativeBits, IntPtr.Zero, 0);
+            previewBitmap = CreateDIBSection(screen, ref previewInfo, 0, out previewBits, IntPtr.Zero, 0);
+            if (screen == IntPtr.Zero || nativeDC == IntPtr.Zero || previewDC == IntPtr.Zero || nativeBitmap == IntPtr.Zero || previewBitmap == IntPtr.Zero)
+                throw new InvalidOperationException("Cannot allocate whole-window desktop sample");
+            nativePrevious = SelectObject(nativeDC, nativeBitmap); previewPrevious = SelectObject(previewDC, previewBitmap);
+            byte[] nativePixels = new byte[stride * height];
+            Marshal.Copy(nativePixels, 0, nativeBits, nativePixels.Length);
+            // The window region excludes transparent rounded corners. Its outside
+            // stays initialized black, so no desktop pixels there enter the artifact.
+            if (GetWindowRgn(window, region) > 0) SelectClipRgn(nativeDC, region);
+            if (!StretchBlt(nativeDC, 0, 0, width, height, screen, bounds.Left, bounds.Top, width, height, 0x00CC0020))
+                throw new InvalidOperationException("Whole-window desktop capture failed");
+            SelectClipRgn(nativeDC, IntPtr.Zero);
+            GdiFlush();
+            Marshal.Copy(nativeBits, nativePixels, 0, nativePixels.Length);
+            if (keepNative) { frame.WindowNativePixels = nativePixels; frame.WindowStride = stride; frame.WindowWidth = width; frame.WindowHeight = height; }
+            int clientLeft = origin.X - bounds.Left, clientTop = origin.Y - bounds.Top;
+            int clientRight = clientLeft + client.Right, clientBottom = clientTop + client.Bottom;
+            int listBottom = listBounds.Bottom - bounds.Top;
+            for (int y = 1; y < height - 1; ++y) for (int x = 1; x < width - 1; ++x) {
+                int index = y * stride + x * 3;
+                if (Math.Abs(nativePixels[index] - nativePixels[index - 3]) + Math.Abs(nativePixels[index + 1] - nativePixels[index - 2]) + Math.Abs(nativePixels[index + 2] - nativePixels[index - 1]) <= 64) continue;
+                if (x < clientLeft || x >= clientRight || y < clientTop || y >= clientBottom) ++frame.NonClientEdges;
+                else if (y >= listBottom) ++frame.BottomEdges;
+            }
+            if (!StretchBlt(previewDC, 0, 0, 192, 256, nativeDC, 0, 0, width, height, 0x00CC0020))
+                throw new InvalidOperationException("Whole-window desktop preview failed");
+            GdiFlush();
+            frame.WindowPixels = new byte[192 * 256 * 3];
+            Marshal.Copy(previewBits, frame.WindowPixels, 0, frame.WindowPixels.Length);
+            frame.WindowEdges = CountDesktopEdges(frame.WindowPixels, 192, 256);
+        } finally {
+            if (nativePrevious != IntPtr.Zero) SelectObject(nativeDC, nativePrevious);
+            if (previewPrevious != IntPtr.Zero) SelectObject(previewDC, previewPrevious);
+            if (nativeBitmap != IntPtr.Zero) DeleteObject(nativeBitmap);
+            if (previewBitmap != IntPtr.Zero) DeleteObject(previewBitmap);
+            if (nativeDC != IntPtr.Zero) DeleteDC(nativeDC);
+            if (previewDC != IntPtr.Zero) DeleteDC(previewDC);
+            if (screen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screen);
+            DeleteObject(region);
+        }
+    }
+    public static DesktopFrame CaptureWindowColors(IntPtr window, IntPtr list) {
+        DesktopFrame frame = new DesktopFrame();
+        CaptureWindowDesktop(window, list, frame, true);
+        return frame;
+    }
+    public static int CountExactColor(byte[] pixels, int stride, int width, int height, int color) {
+        int count = 0, r = color & 255, g = (color >> 8) & 255, b = (color >> 16) & 255;
+        for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
+            int i = y * stride + x * 3;
+            if (pixels[i] == b && pixels[i + 1] == g && pixels[i + 2] == r) ++count;
+        }
+        return count;
+    }
+    public static int CountDesktopEdges(byte[] pixels, int width, int height) {
+        int edges = 0;
+        for (int y = 0; y < height; ++y) for (int x = 1; x < width; ++x) {
+            int index = (y * width + x) * 3;
+            if (Math.Abs(pixels[index] - pixels[index - 3]) + Math.Abs(pixels[index + 1] - pixels[index - 2]) + Math.Abs(pixels[index + 2] - pixels[index - 1]) > 64) ++edges;
+        }
+        return edges;
+    }
+    static Point ResizeHitPoint(IntPtr window, int hitTest) {
+        Rect rect; GetWindowRect(window, out rect);
+        IntPtr region = CreateRectRgn(0, 0, 0, 0);
+        bool hasRegion = GetWindowRgn(window, region) > 0;
+        try {
+            int width = rect.Right - rect.Left, height = rect.Bottom - rect.Top;
+            int reach = Math.Max(12, GetDpiForWindow(window) / 6);
+            for (int a = 1; a <= reach; ++a) for (int b = 1; b <= reach; ++b) {
+                int x = width / 2, y = height / 2;
+                if (hitTest == 10 || hitTest == 13 || hitTest == 16) x = a;
+                if (hitTest == 11 || hitTest == 14 || hitTest == 17) x = width - a;
+                if (hitTest == 12 || hitTest == 13 || hitTest == 14) y = b;
+                if (hitTest == 15 || hitTest == 16 || hitTest == 17) y = height - b;
+                if (hasRegion && !PtInRegion(region, x, y)) continue;
+                Point point = new Point { X = rect.Left + x, Y = rect.Top + y };
+                IntPtr packed = (IntPtr)((point.Y << 16) | (point.X & 0xffff));
+                if (SendMessage(window, 0x84, IntPtr.Zero, packed).ToInt32() == hitTest) return point;
+            }
+            throw new InvalidOperationException("No visible resize hit target for HT=" + hitTest);
+        } finally { DeleteObject(region); }
+    }
+    public static DragResult DragResizeDesktop(IntPtr window, IntPtr list, int hitTest) {
+        SetForegroundWindow(window); Thread.Sleep(80);
+        if (GetForegroundWindow() != window) throw new InvalidOperationException("The isolated test popup is not foreground; desktop samples would be invalid");
+        DragResult result = new DragResult { HitTest = hitTest };
+        GetWindowRect(window, out result.Before);
+        Point start = ResizeHitPoint(window, hitTest), saved; GetCursorPos(out saved);
+        Dictionary<string, long> before = new Dictionary<string, long>();
+        foreach (string message in ProbeMessages) before[message] = GetProp(window, "Ditto.Probe." + message).ToInt64();
+        Stopwatch clock = Stopwatch.StartNew();
+        result.Baseline = CaptureListDesktop(window, list, clock);
+        if (result.Baseline.Edges < 40) throw new InvalidOperationException("Desktop baseline has no synthetic text; runner desktop may be unavailable");
+        List<DesktopFrame> frames = new List<DesktopFrame>();
+        Exception captureError = null;
+        int running = 1;
+        Thread sampler = new Thread(() => {
+            SetThreadDpiAwarenessContext((IntPtr)(-4));
+            try {
+                while (Volatile.Read(ref running) != 0 && frames.Count < 240) {
+                    frames.Add(CaptureListDesktop(window, list, clock)); Thread.Sleep(8);
+                }
+            } catch (Exception exception) { captureError = exception; }
+        });
+        sampler.IsBackground = true;
+        SetCursorPos(start.X, start.Y); Thread.Sleep(30);
+        sampler.Start();
+        try {
+            MouseButton(2); // MOUSEEVENTF_LEFTDOWN enters the real modal size loop.
+            Thread.Sleep(30);
+            int dx = hitTest == 10 || hitTest == 13 || hitTest == 16 ? -1 : hitTest == 11 || hitTest == 14 || hitTest == 17 ? 1 : 0;
+            int dy = hitTest == 12 || hitTest == 13 || hitTest == 14 ? -1 : hitTest == 15 || hitTest == 16 || hitTest == 17 ? 1 : 0;
+            for (int step = 1; step <= 48; ++step) {
+                int offset = 4 * (step <= 24 ? step : 48 - step);
+                if (!SetCursorPos(start.X + dx * offset, start.Y + dy * offset)) throw new InvalidOperationException("Cannot move the isolated runner mouse");
+                Thread.Sleep(20);
+            }
+        } finally {
+            try { MouseButton(4); Thread.Sleep(40); } finally { Volatile.Write(ref running, 0); sampler.Join(3000); SetCursorPos(saved.X, saved.Y); }
+        }
+        if (sampler.IsAlive) throw new InvalidOperationException("Desktop sampler did not terminate");
+        if (captureError != null) throw new InvalidOperationException("Continuous desktop sampling failed", captureError);
+        result.DurationMs = clock.ElapsedMilliseconds; result.Frames = frames.ToArray();
+        GetWindowRect(window, out result.After);
+        foreach (DesktopFrame frame in result.Frames) {
+            result.MaxWidthChange = Math.Max(result.MaxWidthChange, Math.Abs(frame.WindowWidth - (result.Before.Right - result.Before.Left)));
+            result.MaxHeightChange = Math.Max(result.MaxHeightChange, Math.Abs(frame.WindowHeight - (result.Before.Bottom - result.Before.Top)));
+        }
+        foreach (string message in ProbeMessages) result.MessageDeltas[message] = GetProp(window, "Ditto.Probe." + message).ToInt64() - before[message];
+        return result;
+    }
 }
 '@
 
 # Inspect physical pixels even if the runner's display scaling changes in the future.
 [void][QuickPasteProbe]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $script:probeResults = [Collections.Generic.List[object]]::new()
+$script:uiColorRgb = [ordered]@{
+    ClipPasted=@(170,80,130); SearchMatch=@(180,220,80); SearchFocusBorder=@(210,100,60);
+    SelectedBG=@(36,64,96); SelectedText=@(255,220,160); InactiveSelectedBG=@(80,68,96);
+    InactiveSelectedText=@(210,235,255); IndexDivider=@(90,110,180); ScrollThumb=@(120,100,170);
+    ScrollThumbHover=@(170,130,210); ScrollTrack=@(228,224,236); StarIcon=@(230,130,80);
+    StickyIcon=@(120,190,140); ShortcutIcon=@(80,160,200); GroupIcon=@(180,150,80); InGroupIcon=@(170,110,160)
+}
 
 function Get-ProbeText([IntPtr]$Window) {
     $text = [Text.StringBuilder]::new(2048)
@@ -383,8 +614,14 @@ function Test-AdvancedLocalization([IntPtr]$Popup, [int]$ProcessId) {
         [void][QuickPasteProbe]::SendText($filter, 0xC, 0, '圆角')
         Start-Sleep -Milliseconds 150
         (Save-ProbeImage $dialog 'advanced-chinese-search').Dispose()
+        [void][QuickPasteProbe]::SendText($filter, 0xC, 0, 'Pasted indicator')
+        Start-Sleep -Milliseconds 150
+        (Save-ProbeImage $dialog 'advanced-color-english-search').Dispose()
+        [void][QuickPasteProbe]::SendText($filter, 0xC, 0, '已粘贴竖条')
+        Start-Sleep -Milliseconds 150
+        (Save-ProbeImage $dialog 'advanced-color-chinese-search').Dispose()
         $script:probeResults.Add([ordered]@{name='advanced-chinese'; actualDpi=[QuickPasteProbe]::GetDpiForWindow($dialog);
-            title=(Get-ProbeText $dialog); translatedControls=3; searchTerms=@('Web search', '圆角');
+            title=(Get-ProbeText $dialog); translatedControls=3; searchTerms=@('Web search', '圆角', 'Pasted indicator', '已粘贴竖条');
             propertyRowsAndSearchSelection='Captured for visual inspection; not asserted through inaccessible MFC row internals'})
     } finally {
         [void][QuickPasteProbe]::PostMessage($dialog, 0x111, 2, 0) # Cancel without saving
@@ -411,6 +648,216 @@ function Test-ResizeSequence([IntPtr]$Window, [IntPtr]$List, [int]$Radius) {
     Test-PopupSize $Window 420 540 $Radius 'resize-final'
     $script:probeResults.Add([ordered]@{name='resize-sequence'; moves=40; childClipping=$true; listDoubleBuffer=$true;
         coverage='Repeated real resize and final geometry/border checks. PrintWindow forces painting; captures do not prove the absence of visible flicker during physical dragging.'})
+}
+
+function Save-DesktopContactSheet($Drag, [string]$Name) {
+    $indices = @(0, [int]($Drag.Frames.Length / 7), [int](2 * $Drag.Frames.Length / 7),
+        [int](3 * $Drag.Frames.Length / 7), [int](4 * $Drag.Frames.Length / 7),
+        [int](5 * $Drag.Frames.Length / 7), [int](6 * $Drag.Frames.Length / 7), ($Drag.Frames.Length - 1))
+    $sheet = [Drawing.Bitmap]::new(4 * 192, 2 * 278, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    $graphics = [Drawing.Graphics]::FromImage($sheet)
+    $font = [Drawing.Font]::new('Segoe UI', 8)
+    try {
+        $graphics.Clear([Drawing.Color]::White)
+        for ($tile = 0; $tile -lt $indices.Length; ++$tile) {
+            $frame = $Drag.Frames[$indices[$tile]]
+            $image = [Drawing.Bitmap]::new(192, 256, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+            try {
+                $locked = $image.LockBits([Drawing.Rectangle]::new(0, 0, 192, 256), [Drawing.Imaging.ImageLockMode]::WriteOnly, $image.PixelFormat)
+                try { [Runtime.InteropServices.Marshal]::Copy($frame.WindowPixels, 0, $locked.Scan0, $frame.WindowPixels.Length) }
+                finally { $image.UnlockBits($locked) }
+                $x, $y = ($tile % 4) * 192, [int][math]::Floor($tile / 4) * 278
+                $graphics.DrawImageUnscaled($image, $x, $y)
+                $graphics.DrawString("$($frame.ElapsedMs)ms  $($frame.WindowWidth)x$($frame.WindowHeight)  edges:$($frame.Edges)", $font, [Drawing.Brushes]::Black, $x, ($y + 256))
+            } finally { $image.Dispose() }
+        }
+        $sheet.Save((Join-Path $PWD "checks/$Name.png"), [Drawing.Imaging.ImageFormat]::Png)
+    } finally { $font.Dispose(); $graphics.Dispose(); $sheet.Dispose() }
+}
+
+function Test-DesktopResize([IntPtr]$Window, [IntPtr]$List, [string]$Name) {
+    foreach ($target in @(@(10,'left'), @(11,'right'), @(12,'top'), @(15,'bottom'),
+        @(13,'top-left'), @(14,'top-right'), @(16,'bottom-left'), @(17,'bottom-right'))) {
+        if (-not [QuickPasteProbe]::MoveWindow($Window, 180, 120, 420, 540, $true)) { throw 'Cannot position the isolated desktop drag test' }
+        Start-Sleep -Milliseconds 100
+        $drag = [QuickPasteProbe]::DragResizeDesktop($Window, $List, $target[0])
+        $captureName = "desktop-drag-$Name-$($target[1])"
+        if ($drag.Frames.Length -eq 0) { throw "No desktop samples for $captureName" }
+        Save-DesktopContactSheet $drag $captureName
+        $blankThreshold = [math]::Max(3, [int][math]::Floor($drag.Baseline.Edges / 12))
+        $frames = @($drag.Frames | ForEach-Object { [ordered]@{elapsedMs=$_.ElapsedMs; width=$_.WindowWidth; height=$_.WindowHeight; edges=$_.Edges; windowEdges=$_.WindowEdges; nonClientEdges=$_.NonClientEdges; bottomEdges=$_.BottomEdges} })
+        $gaps = @(for ($index = 1; $index -lt $frames.Count; ++$index) { $frames[$index].elapsedMs - $frames[$index - 1].elapsedMs })
+        $sortedGaps = @($gaps | Sort-Object)
+        $middle = [int][math]::Floor($sortedGaps.Count / 2)
+        $medianGap = if ($sortedGaps.Count -eq 0) { 0 } elseif ($sortedGaps.Count % 2 -eq 0) { ($sortedGaps[$middle - 1] + $sortedGaps[$middle]) / 2 } else { $sortedGaps[$middle] }
+        $blankFrames = @($frames | Where-Object { $_.edges -lt $blankThreshold }).Count
+        $script:probeResults.Add([ordered]@{name=$captureName; direction=$target[1]; hitTest=$drag.HitTest;
+            actualDpi=[QuickPasteProbe]::GetDpiForWindow($Window); input='SendInput mouse button and SetCursorPos movement';
+            capture='Continuous desktop StretchBlt of the isolated window masked by its region, plus list interior; no PrintWindow or forced repaint';
+            requestedSleepMs=8; actualMedianGapMs=$medianGap; actualMaxGapMs=$(if ($sortedGaps.Count) { $sortedGaps[-1] } else { 0 }); durationMs=$drag.DurationMs; frameCount=$frames.Count; baselineEdges=$drag.Baseline.Edges;
+            blankThreshold=$blankThreshold; sampledBlankFrames=$blankFrames; baselineWindowEdges=$drag.Baseline.WindowEdges; baselineNonClientEdges=$drag.Baseline.NonClientEdges; baselineBottomEdges=$drag.Baseline.BottomEdges; maxWidthChange=$drag.MaxWidthChange; maxHeightChange=$drag.MaxHeightChange;
+            messages=$drag.MessageDeltas; frames=$frames; contactSheet="$captureName.png";
+            coverage='48 real mouse steps, expanding 96px then returning. Whole-window contact sheets and NC/bottom edge activity accompany list blank checks. Samples cannot exclude sub-sample flashes or validate a physical display, high DPI, or another machine.'})
+        if ($drag.Frames.Length -lt 20) { throw "Too few continuous desktop samples for $captureName ($($drag.Frames.Length)); actual timestamps and contact sheet were retained" }
+        if ($drag.MessageDeltas['WM_ENTERSIZEMOVE'] -ne 1 -or $drag.MessageDeltas['WM_EXITSIZEMOVE'] -ne 1 -or $drag.MessageDeltas['WM_SIZE'] -lt 10) {
+            throw "Real modal resize loop or expected diagnostic counters missing for $captureName"
+        }
+        $horizontal = $target[0] -in 10,11,13,14,16,17
+        $vertical = $target[0] -in 12,15,13,14,16,17
+        if (($horizontal -and $drag.MaxWidthChange -lt 48) -or ($vertical -and $drag.MaxHeightChange -lt 48)) {
+            throw "Mouse drag did not change the expected dimensions for $captureName"
+        }
+        if ($blankFrames -gt 0) { throw "Captured $blankFrames nearly blank list frames during $captureName" }
+        Write-Host "Verified $captureName ($($frames.Count) desktop samples, $($drag.MessageDeltas['WM_SIZE']) WM_SIZE, no sampled blank frames)"
+    }
+}
+
+function Test-ColorStage([IntPtr]$Window, [IntPtr]$List, [string]$Stage, [string[]]$Roles) {
+    Start-Sleep -Milliseconds 120
+    $sample = [QuickPasteProbe]::CaptureWindowColors($Window, $List)
+    $image = [Drawing.Bitmap]::new($sample.WindowWidth, $sample.WindowHeight, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    try {
+        $locked = $image.LockBits([Drawing.Rectangle]::new(0, 0, $image.Width, $image.Height), [Drawing.Imaging.ImageLockMode]::WriteOnly, $image.PixelFormat)
+        try { [Runtime.InteropServices.Marshal]::Copy($sample.WindowNativePixels, 0, $locked.Scan0, $sample.WindowNativePixels.Length) }
+        finally { $image.UnlockBits($locked) }
+        $image.Save((Join-Path $PWD "checks/colors-$Stage.png"), [Drawing.Imaging.ImageFormat]::Png)
+    } finally { $image.Dispose() }
+    $counts = @()
+    foreach ($role in $Roles) {
+        $rgb = $script:uiColorRgb[$role]
+        $color = [int]$rgb[0] -bor ([int]$rgb[1] -shl 8) -bor ([int]$rgb[2] -shl 16)
+        $count = [QuickPasteProbe]::CountExactColor($sample.WindowNativePixels, $sample.WindowStride, $sample.WindowWidth, $sample.WindowHeight, $color)
+        $counts += [ordered]@{role=$role; key="UiColor$role"; rgb=$rgb; colorRef=$color; exactPixels=$count}
+    }
+    $script:probeResults.Add([ordered]@{name="colors-$Stage"; actualDpi=[QuickPasteProbe]::GetDpiForWindow($Window);
+        capture='Actual desktop window pixels, masked by its window region'; configuredColors=16; colors=$counts})
+    foreach ($result in $counts) {
+        if ($result.exactPixels -lt 3) { throw "Custom color $($result.role) missing in $Stage desktop capture ($($result.exactPixels) exact pixels)" }
+    }
+}
+
+function Test-ColorOverrides([IntPtr]$Window, [IntPtr]$List, [string]$Settings) {
+    # Select the first synthetic clip and focus the list through its own mouse handler.
+    [void][QuickPasteProbe]::SendMessage($List, 0x201, 1, 0x000A0064)
+    [void][QuickPasteProbe]::SendMessage($List, 0x202, 0, 0x000A0064)
+    Test-ColorStage $Window $List 'focused' @('ClipPasted','SelectedBG','SelectedText','IndexDivider','StarIcon','StickyIcon','ShortcutIcon','GroupIcon','InGroupIcon')
+    $search = [QuickPasteProbe]::GetDlgItem($Window, 0x202)
+    [void][QuickPasteProbe]::SendMessage($search, 0x201, 1, 0x000A001E)
+    [void][QuickPasteProbe]::SendMessage($search, 0x202, 0, 0x000A001E)
+    Test-ColorStage $Window $List 'inactive' @('InactiveSelectedBG','InactiveSelectedText','SearchFocusBorder')
+    [void][QuickPasteProbe]::SendText($search, 0xC, 0, 'notes')
+    $limit = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        Start-Sleep -Milliseconds 100
+        if ([DateTime]::UtcNow -gt $limit) { throw 'Custom-color synthetic search did not finish' }
+    } until ([QuickPasteProbe]::SendMessage($List, 0x1004, 0, 0).ToInt32() -eq 1)
+    Test-ColorStage $Window $List 'search' @('SearchMatch','SearchFocusBorder')
+    [void][QuickPasteProbe]::SendText($search, 0xC, 0, '')
+    $limit = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        Start-Sleep -Milliseconds 100
+        if ([DateTime]::UtcNow -gt $limit) { throw 'Clearing custom-color synthetic search did not restore the list' }
+    } until ([QuickPasteProbe]::SendMessage($List, 0x1004, 0, 0).ToInt32() -eq 12)
+    [void][QuickPasteProbe]::MoveWindow($Window, 10, 10, 340, 270, $true)
+    Start-Sleep -Milliseconds 200
+    $bars = @()
+    for ($child = [QuickPasteProbe]::GetWindow($Window, 5); $child -ne [IntPtr]::Zero; $child = [QuickPasteProbe]::GetWindow($child, 2)) {
+        $rect = Get-ProbeRect $child
+        if ([QuickPasteProbe]::GetDlgCtrlID($child) -eq 0 -and [QuickPasteProbe]::IsWindowVisible($child) -and
+            ($rect.Bottom - $rect.Top) -gt 4 * ($rect.Right - $rect.Left)) { $bars += $child }
+    }
+    if ($bars.Count -ne 1) { throw 'Expected the isolated custom-color vertical modern scroll bar' }
+    [void][QuickPasteProbe]::SendMessage($bars[0], 0x2A3, 0, 0) # WM_MOUSELEAVE
+    Test-ColorStage $Window $List 'scroll' @('ScrollThumb','ScrollTrack')
+    [void][QuickPasteProbe]::SendMessage($bars[0], 0x200, 0, 0x00010001) # WM_MOUSEMOVE
+    Test-ColorStage $Window $List 'scroll-hover' @('ScrollThumbHover','ScrollTrack')
+    $text = Get-Content -LiteralPath $Settings -Raw
+    foreach ($role in $script:uiColorRgb.Keys) {
+        $rgb = $script:uiColorRgb[$role]
+        $color = [int]$rgb[0] -bor ([int]$rgb[1] -shl 8) -bor ([int]$rgb[2] -shl 16)
+        if ($text -notmatch "(?m)^UiColor$role=$color\r?$") { throw "Isolated color setting UiColor$role was not preserved" }
+    }
+}
+
+function Edit-ProbePastedColor([IntPtr]$Popup, [int]$ProcessId, [string]$Hex, [bool]$Save) {
+    [void][QuickPasteProbe]::PostMessage($Popup, 0x111, 32805, 0)
+    $limit = [DateTime]::UtcNow.AddSeconds(10)
+    $options, $advancedButton = [IntPtr]::Zero, [IntPtr]::Zero
+    do {
+        Start-Sleep -Milliseconds 100
+        foreach ($window in [QuickPasteProbe]::ProcessWindows($ProcessId)) {
+            $button = [QuickPasteProbe]::FindVisibleControl($window, 2124)
+            if ($button -ne [IntPtr]::Zero) { $options = $window; $advancedButton = $button; break }
+        }
+        if ([DateTime]::UtcNow -gt $limit) { throw 'Options did not open for the marker color editor test' }
+    } until ($advancedButton -ne [IntPtr]::Zero)
+    [void][QuickPasteProbe]::PostMessage($advancedButton, 0xF5, 0, 0)
+    $limit = [DateTime]::UtcNow.AddSeconds(10)
+    $dialog = [IntPtr]::Zero
+    do {
+        Start-Sleep -Milliseconds 100
+        foreach ($window in [QuickPasteProbe]::ProcessWindows($ProcessId)) {
+            if ([QuickPasteProbe]::GetDlgItem($window, 2121) -ne [IntPtr]::Zero -and
+                [QuickPasteProbe]::GetDlgItem($window, 5001) -ne [IntPtr]::Zero) { $dialog = $window; break }
+        }
+        if ([DateTime]::UtcNow -gt $limit) { throw 'Advanced options did not open for the marker color editor test' }
+    } until ($dialog -ne [IntPtr]::Zero)
+    try {
+        $filter = [QuickPasteProbe]::GetDlgItem($dialog, 5001)
+        $grid = [QuickPasteProbe]::GetDlgItem($dialog, 2121)
+        [void][QuickPasteProbe]::SendText($filter, 0xC, 0, 'Pasted indicator')
+        Start-Sleep -Milliseconds 120
+        [void][QuickPasteProbe]::PostMessage($dialog, 0x28, $grid, 1) # WM_NEXTDLGCTL assigns real focus in the dialog thread.
+        Start-Sleep -Milliseconds 80
+        $edit = [IntPtr]::Zero
+        foreach ($key in 0x71, 0x0D) { # F2 / Enter, supported keyboard edit paths vary between MFC versions.
+            [void][QuickPasteProbe]::PostMessage($grid, 0x100, $key, 0)
+            [void][QuickPasteProbe]::PostMessage($grid, 0x101, $key, 0)
+            Start-Sleep -Milliseconds 100
+            $edit = [QuickPasteProbe]::FindVisibleEdit($grid)
+            if ($edit -ne [IntPtr]::Zero) { break }
+        }
+        if ($edit -eq [IntPtr]::Zero) {
+            [void][QuickPasteProbe]::PostMessage($grid, 0x102, 0x31, 0) # Typing starts an in-place edit on MFC versions using OnChar.
+            Start-Sleep -Milliseconds 100
+            $edit = [QuickPasteProbe]::FindVisibleEdit($grid)
+        }
+        if ($edit -eq [IntPtr]::Zero) {
+            (Save-ProbeImage $dialog 'colors-edit-unavailable').Dispose()
+            throw 'The native MFC marker color editor did not expose an in-place Edit; see colors-edit-unavailable.png'
+        }
+        [void][QuickPasteProbe]::SendText($edit, 0xC, 0, $Hex)
+        $stage = if ($Save) { 'commit' } else { 'cancel' }
+        (Save-ProbeImage $dialog "colors-edit-$stage").Dispose()
+        # CAdvGeneral::OnOK calls EndEditItem, so this exercises the actual
+        # CMFCPropertyGridColorProperty parser and ordinary persistence path.
+        [void][QuickPasteProbe]::PostMessage($dialog, 0x111, $(if ($Save) { 1 } else { 2 }), 0)
+        $limit = [DateTime]::UtcNow.AddSeconds(5)
+        while ([QuickPasteProbe]::IsWindowVisible($dialog)) {
+            Start-Sleep -Milliseconds 100
+            if ([DateTime]::UtcNow -gt $limit) { throw "Native color dialog did not close after $stage" }
+        }
+    } finally {
+        if ([QuickPasteProbe]::IsWindowVisible($dialog)) { [void][QuickPasteProbe]::PostMessage($dialog, 0x111, 2, 0) }
+        [void][QuickPasteProbe]::PostMessage($options, 0x10, 0, 0)
+        Start-Sleep -Milliseconds 200
+    }
+}
+
+function Test-ColorEditing([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [string]$Settings) {
+    $before = [regex]::Match((Get-Content -LiteralPath $Settings -Raw), '(?m)^UiColorClipPasted=(-?\d+)').Groups[1].Value
+    Edit-ProbePastedColor $Popup $ProcessId '1A5BCD' $false
+    $cancelled = [regex]::Match((Get-Content -LiteralPath $Settings -Raw), '(?m)^UiColorClipPasted=(-?\d+)').Groups[1].Value
+    if ($cancelled -ne $before) { throw 'Cancel persisted a marker color edit' }
+    Edit-ProbePastedColor $Popup $ProcessId '1A5BCD' $true
+    $saved = [regex]::Match((Get-Content -LiteralPath $Settings -Raw), '(?m)^UiColorClipPasted=(-?\d+)').Groups[1].Value
+    $expected = 0xCD5B1A # COLORREF stores R in the low byte, unlike the editor's RRGGBB text.
+    $script:probeResults.Add([ordered]@{name='colors-editing'; inputHex='1A5BCD'; expectedColorRef=$expected;
+        previousColorRef=[int]$before; cancelledColorRef=[int]$cancelled; savedColorRef=[int]$saved;
+        nativeEditor=$true; cancelPreserved=($cancelled -eq $before); parserAndSaveMatched=([int]$saved -eq $expected)})
+    if ([int]$saved -ne $expected) { throw "Native color parser/save returned $saved for RRGGBB 1A5BCD; expected COLORREF $expected" }
+    $script:uiColorRgb['ClipPasted'] = @(26,91,205)
+    Test-ColorStage $Popup $List 'saved' @('ClipPasted')
 }
 
 function Open-ProbeGroupTree([IntPtr]$Popup, [int]$ProcessId) {
@@ -538,7 +985,7 @@ function Test-QuickPaste([string]$Name, [int]$Radius, [string[]]$Options) {
     if (!(Test-Path -LiteralPath "$dir/portable") -or (Test-Path -LiteralPath $db)) { throw 'Expected a clean portable copy' }
     @('[Ditto]', 'ConnectedToClipboard=0', 'EnsureConnected2=0', 'DittoHotKey=0', 'AllowFriends=0',
       'DisableRecieve=1', 'CheckForUpdates=0', 'ShowStartupMessage=0', 'DoNotHideOnDeactivate=1',
-      'LanguageFile=Chinese Simplified', 'DrawThumbnail=0', 'ShowAllClipsInMainList=1', 'ShowGroupsInMainList=0') + $Options | Set-Content -LiteralPath $settings -Encoding Unicode
+      'LanguageFile=Chinese Simplified', 'DrawThumbnail=0', 'ShowAllClipsInMainList=1', "ShowGroupsInMainList=$([int]($Name -eq 'custom-colors'))") + $Options | Set-Content -LiteralPath $settings -Encoding Unicode
     Write-Host "Starting isolated test for $Name"
     $app = Start-Process $exe -ArgumentList '/Disconnect' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
     try {
@@ -562,19 +1009,26 @@ with sqlite3.connect(sys.argv[1]) as db:
                       VALUES (?,?,?,1,?,0,-2147483647)''', (group_id, text, int(time.time()), parent_id))
     moved = db.execute('UPDATE Main SET lParentID=1003 WHERE mText=? AND bIsGroup=0', ('More clips',))
     assert moved.rowcount == 1
-'@ | python - $db
+    if sys.argv[2] == 'custom-colors':
+        db.execute('UPDATE Main SET lDontAutoDelete=1,lShortCut=65,stickyClipOrder=1 WHERE mText=?', ('Project notes',))
+        db.execute('UPDATE Main SET lParentID=1001 WHERE mText=?', ('Meeting agenda',))
+'@ | python - $db $Name
         if ($LASTEXITCODE -ne 0) { throw 'Failed to create test rows' }
         Start-Process $exe -ArgumentList '/Open' -WorkingDirectory $dir -WindowStyle Hidden -Wait
         $limit = [DateTime]::UtcNow.AddSeconds(15)
         do {
             Start-Sleep -Milliseconds 150
-            $wnd = [QuickPasteProbe]::FindWindow('QPasteClass', [IntPtr]::Zero)
+            $popups = @([QuickPasteProbe]::ProcessWindows($app.Id) | Where-Object {
+                [QuickPasteProbe]::WindowClass($_) -in 'QPasteClass','QPasteResizeClass' -and
+                [QuickPasteProbe]::GetDlgItem($_, 0x201) -ne [IntPtr]::Zero
+            })
+            $wnd = if ($popups.Count -eq 1) { $popups[0] } else { [IntPtr]::Zero }
             [uint32]$owner = 0
             [void][QuickPasteProbe]::GetWindowThreadProcessId($wnd, [ref]$owner)
             $list = [QuickPasteProbe]::GetDlgItem($wnd, 0x201)
             $count = [QuickPasteProbe]::SendMessage($list, 0x1004, 0, 0).ToInt32() # LVM_GETITEMCOUNT
             if ($app.HasExited -or [DateTime]::UtcNow -gt $limit) { throw "Popup not ready for $Name, handle $wnd, count $count" }
-        } until ($owner -eq $app.Id -and [QuickPasteProbe]::IsWindowVisible($wnd) -and $count -eq 11)
+        } until ($owner -eq $app.Id -and [QuickPasteProbe]::IsWindowVisible($wnd) -and $count -eq $(if ($Name -eq 'custom-colors') { 12 } else { 11 }))
         $initial = Get-ProbeRect $wnd
         Test-PopupSize $wnd ($initial.Right - $initial.Left) ($initial.Bottom - $initial.Top) $Radius "$Name-initial" $false
         Test-PopupSize $wnd 340 270 $Radius "$Name-small"
@@ -584,12 +1038,38 @@ with sqlite3.connect(sys.argv[1]) as db:
         if ($rows -le 0) { throw "No complete rows visible for $Name" }
         Write-Host "$Name fits $rows full rows"
         if ($Name -in 'default', 'square', 'colored-theme') { Test-ButtonStates $wnd $Name }
+        if ($Name -in 'default', 'square', 'caption-top-native-scrollbar') { Test-DesktopResize $wnd $list $Name }
         if ($Name -eq 'default') {
             Test-ResizeSequence $wnd $list $Radius
             Test-AdvancedLocalization $wnd $app.Id
             Start-Sleep -Milliseconds 300
         }
         if ($Name -in 'default', 'square', 'custom-font') { Test-GroupPanel $wnd $list $app.Id $Radius $Name }
+        if ($Name -eq 'custom-colors') {
+            Test-ColorOverrides $wnd $list $settings
+            Test-ColorEditing $wnd $list $app.Id $settings
+            Start-Process $exe -ArgumentList '/Exit' -WorkingDirectory $dir -WindowStyle Hidden -Wait
+            if (!$app.WaitForExit(5000)) { throw 'The isolated app did not exit before checking saved color persistence' }
+            $app = Start-Process $exe -ArgumentList '/Disconnect' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+            $limit = [DateTime]::UtcNow.AddSeconds(15)
+            do {
+                Start-Sleep -Milliseconds 100
+                $main = [regex]::Match((Get-Content -LiteralPath $settings -Raw), '(?m)^MainhWnd=(\d+)')
+                [uint32]$mainOwner = 0
+                if ($main.Success) { [void][QuickPasteProbe]::GetWindowThreadProcessId([IntPtr]([long]$main.Groups[1].Value), [ref]$mainOwner) }
+                if ($app.HasExited -or [DateTime]::UtcNow -gt $limit) { throw 'The isolated app did not restart for the saved marker color check' }
+            } until ($mainOwner -eq $app.Id)
+            Start-Process $exe -ArgumentList '/Open' -WorkingDirectory $dir -WindowStyle Hidden -Wait
+            $limit = [DateTime]::UtcNow.AddSeconds(10)
+            do {
+                Start-Sleep -Milliseconds 100
+                $popups = @([QuickPasteProbe]::ProcessWindows($app.Id) | Where-Object { [QuickPasteProbe]::WindowClass($_) -in 'QPasteClass','QPasteResizeClass' })
+                $ready = $popups.Count -eq 1 -and [QuickPasteProbe]::SendMessage([QuickPasteProbe]::GetDlgItem($popups[0], 0x201), 0x1004, 0, 0).ToInt32() -eq 12
+                if ([DateTime]::UtcNow -gt $limit) { throw 'Restarted isolated popup did not appear' }
+            } until ($ready)
+            $wnd = $popups[0]; $list = [QuickPasteProbe]::GetDlgItem($wnd, 0x201)
+            Test-ColorStage $wnd $list 'restarted' @('ClipPasted')
+        }
         return $rows
     } finally {
         if (!$app.HasExited) {
@@ -602,7 +1082,7 @@ with sqlite3.connect(sys.argv[1]) as db:
 New-Item -ItemType Directory -Path checks -Force | Out-Null
 try {
     $defaultRows = Test-QuickPaste 'default' 12 @()
-    $squareRows = Test-QuickPaste 'square' 0 @('QuickPasteCornerRadius=0', 'FirstTenHotKeysFontSize=14', 'ShowIfClipWasPasted=0')
+    $squareRows = Test-QuickPaste 'square' 0 @('QuickPasteCornerRadius=0', 'FirstTenHotKeysFontSize=14', 'ShowIfClipWasPasted=0', 'ShowScrollBar=1')
     $singleLine = @('QuickPasteCornerRadius=24', 'FirstTenHotKeysFontSize=24', 'LinesPerRow=1')
     $largeRows = Test-QuickPaste 'large' 24 $singleLine
     $hiddenRows = Test-QuickPaste 'hidden' 24 ($singleLine + 'ShowTextForFirstTenHotKeys=0')
@@ -615,6 +1095,13 @@ try {
     [void](Test-QuickPaste 'caption-top-native-scrollbar' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=4', 'UseModernScrollBar=0', 'ShowScrollBar=1'))
     [void](Test-QuickPaste 'custom-font' 12 @('[DisplayFont6]', 'FaceName=Consolas', 'Height=-20', 'Weight=500', 'CharSet=1', 'Quality=5'))
     [void](Test-QuickPaste 'colored-theme' 12 @('Theme2=Selenized Dark'))
+    $colorOptions = @('ShowScrollBar=1', 'ShowIfClipWasPasted=1', 'FindAsYouType=1')
+    foreach ($role in $script:uiColorRgb.Keys) {
+        $rgb = $script:uiColorRgb[$role]
+        $color = [int]$rgb[0] -bor ([int]$rgb[1] -shl 8) -bor ([int]$rgb[2] -shl 16)
+        $colorOptions += "UiColor$role=$color"
+    }
+    [void](Test-QuickPaste 'custom-colors' 12 $colorOptions)
 } finally {
     [ordered]@{environment='Isolated GitHub-hosted Windows'; dpiCoverage='Actual runner DPI only; no fabricated WM_DPICHANGED. Real high-DPI startup and monitor migration require physical-machine testing.';
         checks=$script:probeResults} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath 'checks/window-checks.json' -Encoding utf8

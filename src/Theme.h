@@ -3,11 +3,36 @@
 #include "tinyxml\Tinyxml.h"
 #include "tinyxml\tinystr.h"
 
+// Stable order shared by the cached user overrides and the advanced color editor.
+enum class UiColor
+{
+	ClipPasted,
+	SearchMatch,
+	SearchFocusBorder,
+	SelectedBG,
+	SelectedText,
+	InactiveSelectedBG,
+	InactiveSelectedText,
+	IndexDivider,
+	ScrollThumb,
+	ScrollThumbHover,
+	ScrollTrack,
+	StarIcon,
+	StickyIcon,
+	ShortcutIcon,
+	GroupIcon,
+	InGroupIcon,
+	Count
+};
+
 class CTheme
 {
 public:
 	CTheme(void);
 	~CTheme(void);
+
+	COLORREF GetUiColor(UiColor color) const;
+	COLORREF GetUiColorDefault(UiColor color) const;
 
 	bool Load(CString csTheme, bool bHeaderOnly = false, bool bCheckLastWriteTime = false);	
 
@@ -26,18 +51,18 @@ public:
 	COLORREF ListBoxEvenRowsBG() const { return m_ListBoxEvenRowsBG; }
 	COLORREF ListBoxOddRowsText() const { return m_ListBoxOddRowsText; }
 	COLORREF ListBoxEvenRowsText() const { return m_ListBoxEvenRowsText; }
-	COLORREF ListBoxSelectedBG() const { return m_ListBoxSelectedBG; }
-	COLORREF ListBoxSelectedNoFocusBG() const { return m_ListBoxSelectedNoFocusBG; }
-	COLORREF ListBoxSelectedText() const { return m_ListBoxSelectedText; }
-	COLORREF ListBoxSelectedNoFocusText() const { return m_ListBoxSelectedNoFocusText; }
-	COLORREF ClipPastedColor() const { return m_clipPastedColor; }
+	COLORREF ListBoxSelectedBG() const { return GetUiColor(UiColor::SelectedBG); }
+	COLORREF ListBoxSelectedNoFocusBG() const { return GetUiColor(UiColor::InactiveSelectedBG); }
+	COLORREF ListBoxSelectedText() const { return GetUiColor(UiColor::SelectedText); }
+	COLORREF ListBoxSelectedNoFocusText() const { return GetUiColor(UiColor::InactiveSelectedText); }
+	COLORREF ClipPastedColor() const { return GetUiColor(UiColor::ClipPasted); }
 
-	COLORREF ListSmallQuickPasteIndexColor() const { return m_listSmallQuickPasteIndexColor;  }
+	COLORREF ListSmallQuickPasteIndexColor() const { return GetUiColor(UiColor::IndexDivider); }
 	COLORREF MainWindowBG() const { return m_mainWindowBG; }
 	COLORREF SearchTextBoxFocusBG() const { return m_searchTextBoxFocusBG; }
 	COLORREF SearchTextBoxFocusText() const { return m_searchTextBoxFocusText; }
-	COLORREF SearchTextBoxFocusBorder() const { return m_searchTextBoxFocusBorder; }
-	COLORREF SearchTextHighlight() const { return m_searchTextHighlight; }
+	COLORREF SearchTextBoxFocusBorder() const { return GetUiColor(UiColor::SearchFocusBorder); }
+	COLORREF SearchTextHighlight() const { return GetUiColor(UiColor::SearchMatch); }
 
 	COLORREF GroupTreeBG() const { return m_groupTreeBG; }
 	COLORREF GroupTreeText() const { return m_groupTreeText; }
@@ -49,9 +74,9 @@ public:
 	COLORREF DescriptionWindowText() const { return m_descriptionWindowText; }
 
 	// Modern scrollbar colors
-	COLORREF ScrollBarThumb() const { return m_scrollBarThumb; }
-	COLORREF ScrollBarThumbHover() const { return m_scrollBarThumbHover; }
-	COLORREF ScrollBarTrack() const { return m_scrollBarTrack; }
+	COLORREF ScrollBarThumb() const { return GetUiColor(UiColor::ScrollThumb); }
+	COLORREF ScrollBarThumbHover() const { return GetUiColor(UiColor::ScrollThumbHover); }
+	COLORREF ScrollBarTrack() const { return GetUiColor(UiColor::ScrollTrack); }
 
 	CString Notes() const { return m_csNotes; }
 	CString Author() const { return m_csAuthor; }

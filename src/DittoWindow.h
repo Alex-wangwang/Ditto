@@ -18,11 +18,11 @@ public:
 	void DoNcPaint(CWnd *pWnd);
 	bool CreateWindowRegion(CRgn &region, CSize size, int inset = 0) const;
 	void DrawWindowBorder(CDC &dc, CWnd *pWnd, bool clientCoordinates);
-	void DrawChevronBtn(CWindowDC &dc, CWnd *pWnd);
-	void DrawCloseBtn(CWindowDC &dc, CWnd *pWnd);
-	void DrawMaximizeBtn(CWindowDC &dc, CWnd *pWnd);
-	void DrawMinimizeBtn(CWindowDC &dc, CWnd *pWnd);
-	void DrawWindowIcon(CWindowDC &dc, CWnd *pWnd);
+	void DrawChevronBtn(CDC &dc, CWnd *pWnd);
+	void DrawCloseBtn(CDC &dc, CWnd *pWnd);
+	void DrawMaximizeBtn(CDC &dc, CWnd *pWnd);
+	void DrawMinimizeBtn(CDC &dc, CWnd *pWnd);
+	void DrawWindowIcon(CDC &dc, CWnd *pWnd);
 
 	void DoCreate(CWnd *pWnd);
 	void DoNcCalcSize(BOOL bCalcValidRects, NCCALCSIZE_PARAMS FAR* lpncsp);
@@ -98,4 +98,9 @@ public:
 
 
 	CDPI m_dpi;
+
+private:
+	void DrawNonClient(CDC &dc, CWnd *pWnd, CSize windowSize);
+	CBitmap m_ncPaintBitmap;
+	CSize m_ncPaintSize = CSize(0, 0);
 };

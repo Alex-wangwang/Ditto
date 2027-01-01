@@ -78,6 +78,10 @@ public:
 	static bool m_chocolateyApp;
 
 	static void LoadSettings();
+	// CLR_NONE follows the theme (or preserves the original status icon).
+	static void LoadUiColorOverrides();
+	static COLORREF GetUiColorOverride(UiColor color);
+	static BOOL SetUiColorOverride(UiColor color, COLORREF value);
 	static CString GetIniFileName(bool bLocalIniFile);
 	static void ConverSettingsToIni();
 	static CString GetAppDataPath();

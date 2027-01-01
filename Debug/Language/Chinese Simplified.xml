@@ -448,6 +448,28 @@
 		<Item English_Text = "At Cursor" ID = "AtCursor">鼠标指针的位置</Item>
 		<Item English_Text = "At Previous Position" ID = "AtPreviousPosition">上次弹出的位置</Item>
 
+		<Item English_Text = "Interface marker colors" ID = "AdvancedColorGroup">界面标记颜色</Item>
+		<Item English_Text = "Choose a color or enter six hexadecimal digits RRGGBB. Use the automatic palette button to restore the theme color. Changes apply when you click OK." ID = "AdvancedColorDescription">选择颜色或输入六位十六进制 RRGGBB。点击调色板中的自动选项可恢复主题色；图标可恢复原图。点击“确定”后保存，取消则放弃。</Item>
+		<Item English_Text = "Follow theme / restore" ID = "AdvancedColorFollowTheme">跟随主题／恢复主题色</Item>
+		<Item English_Text = "Original icon / restore" ID = "AdvancedColorOriginalIcon">保留原图标／恢复原图</Item>
+		<Item English_Text = "Other colors..." ID = "AdvancedColorOther">其他颜色…</Item>
+		<Item English_Text = "Unable to save the marker color. Check that the settings location is writable." ID = "AdvancedColorSaveFailed">无法保存标记颜色，请检查设置文件或注册表位置是否可写。</Item>
+		<Item English_Text = "Pasted indicator" ID = "AdvancedOption_200">已粘贴竖条</Item>
+		<Item English_Text = "Search match highlight" ID = "AdvancedOption_201">搜索匹配高亮</Item>
+		<Item English_Text = "Search box focus border" ID = "AdvancedOption_202">搜索框焦点边框</Item>
+		<Item English_Text = "Selected row background" ID = "AdvancedOption_203">选中行背景</Item>
+		<Item English_Text = "Selected row text" ID = "AdvancedOption_204">选中行文字</Item>
+		<Item English_Text = "Inactive selected row background" ID = "AdvancedOption_205">失焦选中行背景</Item>
+		<Item English_Text = "Inactive selected row text" ID = "AdvancedOption_206">失焦选中行文字</Item>
+		<Item English_Text = "Shortcut number divider" ID = "AdvancedOption_207">序号分隔线</Item>
+		<Item English_Text = "Scroll bar thumb" ID = "AdvancedOption_208">滚动条滑块</Item>
+		<Item English_Text = "Scroll bar thumb hover" ID = "AdvancedOption_209">滚动条滑块悬停</Item>
+		<Item English_Text = "Scroll bar track" ID = "AdvancedOption_210">滚动条轨道</Item>
+		<Item English_Text = "Star / never auto-delete icon" ID = "AdvancedOption_211">星标／不自动删除图标</Item>
+		<Item English_Text = "Sticky clip icon" ID = "AdvancedOption_212">置顶图标</Item>
+		<Item English_Text = "Shortcut key icon" ID = "AdvancedOption_213">快捷键图标</Item>
+		<Item English_Text = "Group icon" ID = "AdvancedOption_214">分组图标</Item>
+		<Item English_Text = "In-group icon" ID = "AdvancedOption_215">属于分组图标</Item>
 		<Item English_Text = "Advanced Options" ID = "AdvancedOptionsTitle">高级选项</Item>
 		<Item English_Text = "Property" ID = "AdvancedPropertyHeader">属性</Item>
 		<Item English_Text = "Value" ID = "AdvancedValueHeader">值</Item>

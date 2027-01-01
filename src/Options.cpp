@@ -9,6 +9,7 @@
 #include "ActionEnums.h"
 #include "..\Shared\Tokenizer.h"
 #include <algorithm>
+#include <array>
 #include <set>
 #include <Wincrypt.h>
 
@@ -180,6 +181,60 @@ CGetSetOptions::~CGetSetOptions()
 
 }
 
+namespace
+{
+	constexpr size_t UiColorCount = static_cast<size_t>(UiColor::Count);
+	const std::array<LPCTSTR, UiColorCount> UiColorKeys = {{
+		_T("UiColorClipPasted"),
+		_T("UiColorSearchMatch"),
+		_T("UiColorSearchFocusBorder"),
+		_T("UiColorSelectedBG"),
+		_T("UiColorSelectedText"),
+		_T("UiColorInactiveSelectedBG"),
+		_T("UiColorInactiveSelectedText"),
+		_T("UiColorIndexDivider"),
+		_T("UiColorScrollThumb"),
+		_T("UiColorScrollThumbHover"),
+		_T("UiColorScrollTrack"),
+		_T("UiColorStarIcon"),
+		_T("UiColorStickyIcon"),
+		_T("UiColorShortcutIcon"),
+		_T("UiColorGroupIcon"),
+		_T("UiColorInGroupIcon"),
+	}};
+	std::array<COLORREF, UiColorCount> g_uiColorOverrides = [] {
+		std::array<COLORREF, UiColorCount> values;
+		values.fill(CLR_NONE);
+		return values;
+	}();
+}
+
+void CGetSetOptions::LoadUiColorOverrides()
+{
+	for (size_t i = 0; i < UiColorCount; ++i)
+	{
+		const COLORREF value = static_cast<COLORREF>(GetProfileLong(UiColorKeys[i], -1));
+		g_uiColorOverrides[i] = value <= RGB(255, 255, 255) ? value : CLR_NONE;
+	}
+}
+
+COLORREF CGetSetOptions::GetUiColorOverride(UiColor color)
+{
+	const size_t index = static_cast<size_t>(color);
+	return index < UiColorCount ? g_uiColorOverrides[index] : CLR_NONE;
+}
+
+BOOL CGetSetOptions::SetUiColorOverride(UiColor color, COLORREF value)
+{
+	const size_t index = static_cast<size_t>(color);
+	if (index >= UiColorCount || (value != CLR_NONE && value > RGB(255, 255, 255)))
+		return FALSE;
+	if (!SetProfileLong(UiColorKeys[index], static_cast<long>(value)))
+		return FALSE;
+	g_uiColorOverrides[index] = value;
+	return TRUE;
+}
+
 void CGetSetOptions::LoadSettings()
 {
 	CString exeDir = CGetSetOptions::GetExeFileName();
@@ -323,6 +378,7 @@ void CGetSetOptions::LoadSettings()
 
 	GetClientSendCount();
 
+	LoadUiColorOverrides();
 	m_Theme.Load(GetTheme());
 
 	m_copyScripts.Load(GetCopyScriptsXml());

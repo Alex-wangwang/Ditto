@@ -36,8 +36,8 @@ public:
 	void SetWidth(int width) { m_scrollBarWidth = width; }
 	
 	// Show/hide with fade animation
-	void Show(bool animate = true);
-	void Hide(bool animate = true);
+	void Show(bool animate = true, bool redraw = true);
+	void Hide(bool animate = true, bool redraw = true);
 	
 	// Check if mouse is over scrollbar
 	bool IsMouseOver() const { return m_isMouseOver; }

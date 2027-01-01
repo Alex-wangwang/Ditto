@@ -64,11 +64,17 @@ BOOL CModernScrollBar::Create(CWnd* pParentWnd, CListCtrl* pListCtrl, ScrollBarO
 	if (!CWnd::CreateEx(dwExStyle, className, _T(""), dwStyle, rect, pParentWnd, 0))
 		return FALSE;
 
+	// Child creation places the overlay below older siblings. Raise it once;
+	// subsequent layout keeps this order instead of restacking every frame.
+	SetWindowPos(&CWnd::wndTop, 0, 0, 0, 0,
+		SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
 	return TRUE;
 }
 
 void CModernScrollBar::SetColors(COLORREF trackColor, COLORREF thumbColor, COLORREF thumbHoverColor)
 {
+	if (m_trackColor == trackColor && m_thumbColor == thumbColor && m_thumbHoverColor == thumbHoverColor)
+		return;
 	m_trackColor = trackColor;
 	m_thumbColor = thumbColor;
 	m_thumbHoverColor = thumbHoverColor;
@@ -79,7 +85,7 @@ void CModernScrollBar::SetColors(COLORREF trackColor, COLORREF thumbColor, COLOR
 
 void CModernScrollBar::UpdateScrollBar(bool redraw)
 {
-	if (!m_pListCtrl || !m_pListCtrl->m_hWnd)
+	if (!GetSafeHwnd() || !m_pListCtrl || !m_pListCtrl->GetSafeHwnd())
 		return;
 
 	// Get scroll info for the appropriate orientation
@@ -94,8 +100,9 @@ void CModernScrollBar::UpdateScrollBar(bool redraw)
 	
 	if (!needsScrollBar)
 	{
-		if (IsWindowVisible())
-			ShowWindow(SW_HIDE);
+		if (GetStyle() & WS_VISIBLE)
+			SetWindowPos(NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+				SWP_NOACTIVATE | SWP_HIDEWINDOW | (redraw ? 0 : SWP_NOREDRAW));
 		return;
 	}
 
@@ -151,31 +158,23 @@ void CModernScrollBar::UpdateScrollBar(bool redraw)
 		scrollRect.bottom = visibleBottom;
 	}
 
-	// Only move if position changed
+	// Apply geometry and visibility once; layout callers defer all painting.
 	CRect currentRect;
 	GetWindowRect(&currentRect);
 	m_pParentWnd->ScreenToClient(&currentRect);
-
-	if (currentRect != scrollRect)
+	const bool visible = m_isVisible || CGetSetOptions::m_showScrollBar;
+	const bool visibilityChanged = visible != ((GetStyle() & WS_VISIBLE) != 0);
+	if (currentRect != scrollRect || visibilityChanged)
 	{
-		if (redraw)
-			MoveWindow(&scrollRect);
-		else
-			SetWindowPos(NULL, scrollRect.left, scrollRect.top, scrollRect.Width(), scrollRect.Height(),
-				SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
-	}	
-
-	// Ensure visible
-	if (CGetSetOptions::m_showScrollBar && !IsWindowVisible())
-	{
-		ShowWindow(SW_SHOWNA);
+		UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | (redraw ? 0 : SWP_NOREDRAW);
+		if (visibilityChanged)
+			flags |= visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW;
+		SetWindowPos(NULL, scrollRect.left, scrollRect.top, max(0, scrollRect.Width()),
+			max(0, scrollRect.Height()), flags);
 	}
+	if (redraw && visible)
+		Invalidate(FALSE);
 
-	// Redraw
-	Invalidate();
-	
-	// Bring to front
-	SetWindowPos(&CWnd::wndTop, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | (redraw ? 0 : SWP_NOREDRAW));
 }
 
 CRect CModernScrollBar::GetThumbRect()
@@ -292,6 +291,9 @@ void CModernScrollBar::OnPaint()
 	CRect clientRect;
 	GetClientRect(&clientRect);
 	
+	if (clientRect.IsRectEmpty())
+		return;
+
 	// Create memory DC for double buffering
 	CDC memDC;
 	memDC.CreateCompatibleDC(&dc);
@@ -544,28 +546,20 @@ void CModernScrollBar::ScrollToPosition(int thumbPos)
 	Invalidate();
 }
 
-void CModernScrollBar::Show(bool animate)
+void CModernScrollBar::Show(bool animate, bool redraw)
 {
 	m_isVisible = true;
-	ShowWindow(SW_SHOWNA);
-	
-	// Kill any pending hide timer
-	KillTimer(TIMER_AUTO_HIDE);
-	
-	// Start auto-hide timer (hide after 800ms of inactivity)
-	// Only if the option to always show scrollbar is NOT enabled
+	UpdateScrollBar(redraw);
 	if (!CGetSetOptions::m_showScrollBar)
-	{
 		SetTimer(TIMER_AUTO_HIDE, 800, NULL);
-	}
-	
-	UpdateScrollBar();
 }
 
-void CModernScrollBar::Hide(bool animate)
+void CModernScrollBar::Hide(bool animate, bool redraw)
 {
 	m_isVisible = false;
-	ShowWindow(SW_HIDE);
+	if (GetStyle() & WS_VISIBLE)
+		SetWindowPos(NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+			SWP_NOACTIVATE | SWP_HIDEWINDOW | (redraw ? 0 : SWP_NOREDRAW));
 	KillTimer(TIMER_AUTO_HIDE);
 }
 

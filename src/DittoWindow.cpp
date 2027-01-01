@@ -271,19 +271,75 @@ void CDittoWindow::DrawWindowBorder(CDC &dc, CWnd *pWnd, bool clientCoordinates)
 void CDittoWindow::DoNcPaint(CWnd *pWnd)
 {
 	CWindowDC dc(pWnd);
+	CRect window, client;
+	pWnd->GetWindowRect(window);
+	if (window.IsRectEmpty() || dc.GetSafeHdc() == NULL)
+		return;
 
-	CRect rcFrame;
-	pWnd->GetWindowRect(rcFrame);
-	pWnd->ScreenToClient(rcFrame);
+	pWnd->GetClientRect(client);
+	pWnd->ClientToScreen(client);
+	client.OffsetRect(-window.left, -window.top);
 
-	CRect rc;
-	pWnd->GetClientRect(rc);
-	pWnd->ClientToScreen(rc);
+	const int savedDC = dc.SaveDC();
+	if (savedDC == 0)
+		return;
 
-	long lWidth = rcFrame.Width();
+	// A window DC also covers the client area. Never copy the offscreen
+	// bitmap over its children, including the client portion of rounded corners.
+	CRgn nonClient;
+	if (!CreateWindowRegion(nonClient, window.Size()) ||
+		dc.SelectClipRgn(&nonClient, RGN_AND) == ERROR ||
+		dc.ExcludeClipRect(client) == ERROR)
+	{
+		dc.RestoreDC(savedDC);
+		return;
+	}
 
-	// Draw the window border
-	CRect rcBorder(0, 0, lWidth, rcFrame.Height());
+	bool painted = false;
+	CDC bufferDC;
+	if (bufferDC.CreateCompatibleDC(&dc))
+	{
+		if (m_ncPaintBitmap.GetSafeHandle() == NULL ||
+			m_ncPaintSize.cx < window.Width() || m_ncPaintSize.cy < window.Height())
+		{
+			// Grow in chunks so every mouse movement does not allocate a new bitmap.
+			CSize capacity(max(m_ncPaintSize.cx, ((window.Width() + 127) / 128) * 128),
+				max(m_ncPaintSize.cy, ((window.Height() + 127) / 128) * 128));
+			CBitmap bitmap;
+			if (bitmap.CreateCompatibleBitmap(&dc, capacity.cx, capacity.cy))
+			{
+				m_ncPaintBitmap.DeleteObject();
+				m_ncPaintBitmap.Attach(bitmap.Detach());
+				m_ncPaintSize = capacity;
+			}
+		}
+
+		if (m_ncPaintBitmap.GetSafeHandle() != NULL &&
+			m_ncPaintSize.cx >= window.Width() && m_ncPaintSize.cy >= window.Height())
+		{
+			CBitmap *oldBitmap = bufferDC.SelectObject(&m_ncPaintBitmap);
+			if (oldBitmap != NULL)
+			{
+				if (bufferDC.SelectClipRgn(&nonClient) != ERROR && bufferDC.ExcludeClipRect(client) != ERROR)
+				{
+					bufferDC.FillSolidRect(0, 0, window.Width(), window.Height(), m_CaptionColorLeft);
+					DrawNonClient(bufferDC, pWnd, window.Size());
+					painted = dc.BitBlt(0, 0, window.Width(), window.Height(), &bufferDC, 0, 0, SRCCOPY) != FALSE;
+				}
+				bufferDC.SelectObject(oldBitmap);
+			}
+		}
+	}
+
+	// Preserve a clipped direct-paint fallback if a GDI allocation fails.
+	if (!painted)
+		DrawNonClient(dc, pWnd, window.Size());
+	dc.RestoreDC(savedDC);
+}
+
+void CDittoWindow::DrawNonClient(CDC &dc, CWnd *pWnd, CSize windowSize)
+{
+	CRect rcBorder(0, 0, windowSize.cx, windowSize.cy);
 
 	int border = m_borderSize;
 	int widthHeight = m_dpi.Scale(16);
@@ -499,7 +555,7 @@ void CDittoWindow::DoNcPaint(CWnd *pWnd)
 	DrawWindowBorder(dc, pWnd, false);
 }
 
-void CDittoWindow::DrawChevronBtn(CWindowDC &dc, CWnd *pWnd)
+void CDittoWindow::DrawChevronBtn(CDC &dc, CWnd *pWnd)
 {
 	if(m_bDrawChevron == false)
 	{
@@ -516,12 +572,12 @@ void CDittoWindow::DrawChevronBtn(CWindowDC &dc, CWnd *pWnd)
 	}
 }
 
-void CDittoWindow::DrawWindowIcon(CWindowDC &dc, CWnd *pWnd)
+void CDittoWindow::DrawWindowIcon(CDC &dc, CWnd *pWnd)
 {
 	//m_windowIcon.Draw(&dc, pWnd, m_crWindowIconBT.left, m_crWindowIconBT.top, false, false);
 }
 
-void CDittoWindow::DrawCloseBtn(CWindowDC &dc, CWnd *pWnd)
+void CDittoWindow::DrawCloseBtn(CDC &dc, CWnd *pWnd)
 {
 	if(m_bDrawClose == false)
 	{
@@ -531,7 +587,7 @@ void CDittoWindow::DrawCloseBtn(CWindowDC &dc, CWnd *pWnd)
 	m_closeButton.Draw(&dc, m_dpi, pWnd, m_crCloseBT, m_bMouseOverClose, m_bMouseDownOnClose);
 }
 
-void CDittoWindow::DrawMinimizeBtn(CWindowDC &dc, CWnd *pWnd)
+void CDittoWindow::DrawMinimizeBtn(CDC &dc, CWnd *pWnd)
 {
 	if(m_bDrawMinimize == false)
 	{
@@ -541,7 +597,7 @@ void CDittoWindow::DrawMinimizeBtn(CWindowDC &dc, CWnd *pWnd)
 	m_minimizeButton.Draw(&dc, m_dpi, pWnd, m_crMinimizeBT, m_bMouseOverMinimize, m_bMouseDownOnMinimize);
 }
 
-void CDittoWindow::DrawMaximizeBtn(CWindowDC &dc, CWnd *pWnd)
+void CDittoWindow::DrawMaximizeBtn(CDC &dc, CWnd *pWnd)
 {
 	if(m_bDrawMaximize == false)
 	{
