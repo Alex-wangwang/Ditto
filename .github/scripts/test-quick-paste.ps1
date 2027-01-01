@@ -348,19 +348,50 @@ public static class QuickPasteProbe {
     }
     public static CursorSample MoveCursorToPoint(IntPtr window, int x, int y) {
         Point requested=new Point { X=x,Y=y };
-        if (!SetCursorPos(x,y)) throw new InvalidOperationException("Cannot move isolated preview pointer");
-        Point actual=ReadCursor(); IntPtr hit=WindowFromPoint(actual);
-        if (actual.X!=x || actual.Y!=y || (hit!=window && !IsChild(window,hit)))
-            throw new InvalidOperationException("Preview pointer was clamped, covered, or outside its isolated target");
-        return new CursorSample { Requested=requested,Actual=actual,TargetWindow=window.ToInt64(),HitWindow=hit.ToInt64() };
+        var samples=new List<CursorSample>();
+        var watch=Stopwatch.StartNew();
+        try {
+            bool moved=SetCursorPos(x,y);
+            uint targetProcess; uint targetThread=GetWindowThreadProcessId(window,out targetProcess);
+            do {
+                Point actual=ReadCursor(); IntPtr hit=WindowFromPoint(actual);
+                var sample=new CursorSample { Requested=requested,Actual=actual,TargetWindow=window.ToInt64(),HitWindow=hit.ToInt64() };
+                samples.Add(sample);
+                bool positioned=moved && actual.X==x && actual.Y==y;
+                if (positioned && (hit==window || IsChild(window,hit))) return sample;
+                // WindowFromPoint in this separate process treats the old tip as
+                // opaque. Allow its UI thread to route the real move to the list.
+                uint hitProcess; uint hitThread=GetWindowThreadProcessId(hit,out hitProcess);
+                IntPtr owner=GetWindow(hit,4);
+                bool pendingTip=positioned && targetThread!=0 && hitThread==targetThread && hitProcess==targetProcess &&
+                    WindowClass(hit)=="tooltips_class32" && (owner==window || IsChild(window,owner) || IsChild(owner,window));
+                if (pendingTip && watch.ElapsedMilliseconds<1000) {
+                    IntPtr point=new IntPtr(unchecked((y<<16)|(x&0xffff)));
+                    IntPtr hitTest;
+                    uint remaining=(uint)Math.Max(1,1000-watch.ElapsedMilliseconds);
+                    if (SendMessageTimeout(hit,0x84,IntPtr.Zero,point,0x23,remaining,out hitTest)==IntPtr.Zero)
+                        throw new InvalidOperationException("Timed out or failed checking passive hover input routing");
+                    pendingTip=hitTest.ToInt64()==-1;
+                }
+                if (!pendingTip || watch.ElapsedMilliseconds>=1000) {
+                    throw new InvalidOperationException("Preview pointer was clamped, covered, or outside its isolated target");
+                }
+                Thread.Sleep(15);
+            } while (true);
+        } catch (Exception failure) {
+            failure.Data["cursorRequested"]=requested;failure.Data["cursorSamples"]=samples.ToArray();
+            if (samples.Count>0) failure.Data["cursorMove"]=samples[samples.Count-1];
+            failure.Data["cursorWaitMs"]=watch.ElapsedMilliseconds;
+            throw;
+        } finally { watch.Stop(); }
     }
     public static CursorSample HoverListItem(IntPtr list, int item, uint processId) {
         RequireWindow(list,processId,"hover isolated preview row");
         Rect row=ListItemRect(list,item,processId),client; Point origin=new Point();
         if (!GetClientRect(list,out client) || !ClientToScreen(list,ref origin) || row.Top<0 || row.Bottom>client.Bottom)
             throw new InvalidOperationException("Preview row is not fully visible");
-        // Stay to the left of the native tip's pointer offset, so the first tip
-        // cannot cover the target of the second real row movement.
+        // Move straight down through the previous tip to exercise passive
+        // input routing as well as real row-content replacement.
         return MoveCursorToPoint(list,origin.X+Math.Max(6,row.Left+6),origin.Y+(row.Top+row.Bottom)/2);
     }
     public sealed class PreviewPixelSample {
@@ -1023,9 +1054,15 @@ function Save-PreviewCheckpoint([string]$Stage) {
 }
 
 function Get-PreviewFailureDetail([Management.Automation.ErrorRecord]$Failure) {
-    return [ordered]@{message=$Failure.Exception.Message;exception=$Failure.Exception.ToString();
+    $detail=[ordered]@{message=$Failure.Exception.Message;exception=$Failure.Exception.ToString();
         scriptStackTrace=$Failure.ScriptStackTrace;positionMessage=$Failure.InvocationInfo.PositionMessage;
         fullyQualifiedErrorId=$Failure.FullyQualifiedErrorId}
+    for ($cause=$Failure.Exception; $null -ne $cause; $cause=$cause.InnerException) {
+        foreach ($key in 'cursorRequested','cursorMove','cursorSamples','cursorWaitMs','previewPaint','previewFailures') {
+            if ($cause.Data.Contains($key) -and -not $detail.Contains($key)) { $detail[$key]=$cause.Data[$key] }
+        }
+    }
+    return $detail
 }
 
 function Save-PreviewSample($Sample, [string]$Name) {
@@ -1146,6 +1183,7 @@ function Test-HoverPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [stri
         $fixtures = @(@{index=0;id=1;prefix="Preview Alpha 第一条`r`nAlpha body 唯一内容 A`r`n"},
                       @{index=1;id=2;prefix="Preview Beta 第二条`r`nBeta body 唯一内容 B`r`n"})
         foreach ($fixture in $fixtures) {
+            $result.activeFixture=$fixture.id
             Save-PreviewCheckpoint "$Name-hover-$($fixture.id)"
             $fixtureRowRect=[QuickPasteProbe]::ListItemRect($List,$fixture.index,$ProcessId)
             $pointer = [QuickPasteProbe]::HoverListItem($List, $fixture.index, $ProcessId)
@@ -1153,6 +1191,8 @@ function Test-HoverPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [stri
             $tip = [IntPtr]$shown.window
             $owner = [QuickPasteProbe]::GetWindow($tip, 4)
             if ($owner -ne $List -and $owner -ne $Popup -and -not [QuickPasteProbe]::IsChild($Popup, $owner)) { throw 'Hover preview belongs to another window chain' }
+            $passiveHitTest=[QuickPasteProbe]::SendMessageBounded($tip,0x84,0,0,'check passive preview hit testing').ToInt64()
+            if ($passiveHitTest -ne -1) { throw 'Passive hover preview intercepts mouse input' }
             $font = [QuickPasteProbe]::ReadFont($tip)
             foreach ($field in $fontFields) { if ($font.$field -cne $listFont.$field) { throw "Hover font differs from list in $field" } }
             $dpi = [QuickPasteProbe]::GetDpiForWindow($tip)
@@ -1180,7 +1220,7 @@ function Test-HoverPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [stri
             $sha = [Security.Cryptography.SHA256]::Create()
             try { $hash = [BitConverter]::ToString($sha.ComputeHash($textBytes)).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
             $row = [ordered]@{fixtureId=$fixture.id; expectedPrefix=$fixture.prefix; text=$after; textSha256=$hash;
-                pointer=$pointer; fixtureRowRect=$fixtureRowRect; window=$tip.ToInt64(); owner=$owner.ToInt64(); font=$font; fontFieldsMatched=$fontFields.Count;
+                pointer=$pointer; fixtureRowRect=$fixtureRowRect; window=$tip.ToInt64(); owner=$owner.ToInt64(); passiveHitTest=$passiveHitTest; font=$font; fontFieldsMatched=$fontFields.Count;
                 actualDpi=$dpi; bounds=$rect; width=$width;height=$height;logicalRadius=$Spec.resolvedRadius;radiusPixels=$radius;
                 regionType=$regionType;regionMatched=$regionMatches;background=$background;foreground=$foreground;border=$Spec.border;pixels=$pixels;paintWait=$paint.evidence;stableCapture=$true}
             $result.rows += $row
@@ -1196,6 +1236,7 @@ function Test-HoverPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [stri
             Start-Sleep -Milliseconds 60
         }
         $result.hiddenAfterLeave=$true
+        $result.activeFixture=$null
         $result.passed=$true
     } catch {
         $result.error=$_.Exception.ToString()
@@ -2173,8 +2214,27 @@ with sqlite3.connect(sys.argv[1]) as db:
             if ($app.HasExited -or [DateTime]::UtcNow -gt $limit) { throw "Popup not ready for $Name, handle $wnd, count $count" }
         } until ($owner -eq $app.Id -and [QuickPasteProbe]::IsWindowVisible($wnd) -and $count -eq $(if ($Name -eq 'custom-colors') { 12 } else { 11 }))
         if ($PreviewOnly) {
-            Test-HoverPreview $wnd $list $app.Id $Name $PreviewSpec
-            if ($Name -eq 'preview-follow') { Test-DescriptionPreview $wnd $list $app.Id $PreviewSpec }
+            $previewErrors=[Collections.Generic.List[string]]::new()
+            $previewErrorDetails=[Collections.Generic.List[object]]::new()
+            try {
+                Test-HoverPreview $wnd $list $app.Id $Name $PreviewSpec
+            } catch {
+                $previewErrors.Add("hover: $($_.Exception.Message)")
+                $previewErrorDetails.Add((Get-PreviewFailureDetail $_))
+            }
+            if ($Name -eq 'preview-follow') {
+                try {
+                    Test-DescriptionPreview $wnd $list $app.Id $PreviewSpec
+                } catch {
+                    $previewErrors.Add("description: $($_.Exception.Message)")
+                    $previewErrorDetails.Add((Get-PreviewFailureDetail $_))
+                }
+            }
+            if ($previewErrors.Count -gt 0) {
+                $failure=[InvalidOperationException]::new(($previewErrors -join '; '))
+                $failure.Data['previewFailures']=$previewErrorDetails.ToArray()
+                throw $failure
+            }
             return 0
         }
         $initial = Get-ProbeRect $wnd

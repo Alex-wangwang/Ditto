@@ -236,6 +236,10 @@ void CQuickPasteHoverTip::DrawPreviewBorder(HDC target, bool clientCoordinates)
 
 LRESULT CQuickPasteHoverTip::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
 {
+	// This passive preview can overlap the next row. Let real mouse input reach
+	// the list on this UI thread, including its normal message pretranslation.
+	if (message == WM_NCHITTEST)
+		return HTTRANSPARENT;
 	if (message == WM_GETTEXTLENGTH)
 		return m_previewText.GetLength();
 	if (message == WM_GETTEXT)
