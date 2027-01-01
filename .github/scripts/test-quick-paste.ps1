@@ -47,6 +47,11 @@ public static class QuickPasteProbe {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll", EntryPoint="SystemParametersInfoW", SetLastError=true)]
+    static extern bool ReadSystemParameter(uint action, uint parameter, out int value, uint flags);
+    [DllImport("user32.dll", EntryPoint="SystemParametersInfoW", SetLastError=true)]
+    static extern bool WriteSystemParameter(uint action, uint parameter, IntPtr value, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
     [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
@@ -148,12 +153,37 @@ public static class QuickPasteProbe {
         public int WindowStride; public byte[] WindowNativePixels;
         public int Width = 192, Height = 144; public byte[] Pixels;
     }
+    public sealed class DragInputStep {
+        public int Cycle, Step, RequestedX, RequestedY, ActualX, ActualY, WindowWidth, WindowHeight;
+        public bool LeftButtonDown; public long ElapsedMs;
+    }
     public sealed class DragResult {
         public int HitTest, MaxWidthChange, MaxHeightChange; public long DurationMs;
+        public int Cycles = 3, StepsPerCycle = 48, StepDelayMs = 20;
+        public bool FullWindowDragging, EnteredBeforeMovement;
+        public string InputError, CaptureError;
+        public Point StartCursor;
         public Rect Before, After; public DesktopFrame Baseline; public DesktopFrame[] Frames;
+        public DragInputStep[] InputSteps;
         public Dictionary<string, long> MessageDeltas = new Dictionary<string, long>();
     }
     static readonly string[] ProbeMessages = { "WM_SIZE", "WM_PAINT", "WM_ERASEBKGND", "WM_NCPAINT", "WM_ENTERSIZEMOVE", "WM_EXITSIZEMOVE" };
+    public static bool GetFullWindowDragging() {
+        int enabled;
+        if (!ReadSystemParameter(0x26, 0, out enabled, 0))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Cannot read SPI_GETDRAGFULLWINDOWS");
+        return enabled != 0;
+    }
+    public static void SetFullWindowDragging(bool enabled) {
+        // No SPIF_UPDATEINIFILE or SPIF_SENDCHANGE: only the disposable runner's
+        // session changes, and the script restores its original value in finally.
+        if (!WriteSystemParameter(0x25, enabled ? 1u : 0u, IntPtr.Zero, 0))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Cannot set SPI_SETDRAGFULLWINDOWS");
+    }
+    public static int DragOffset(int step) {
+        int phase = (step - 1) % 48 + 1;
+        return 4 * (phase <= 24 ? phase : 48 - phase);
+    }
     static void MouseButton(uint flags) {
         Input[] input = { new Input { Mouse = new MouseInput { Flags = flags } } };
         if (SendInput(1, input, Marshal.SizeOf(typeof(Input))) != 1) throw new InvalidOperationException("SendInput failed on the isolated runner desktop");
@@ -289,7 +319,7 @@ public static class QuickPasteProbe {
     public static DragResult DragResizeDesktop(IntPtr window, IntPtr list, int hitTest) {
         SetForegroundWindow(window); Thread.Sleep(80);
         if (GetForegroundWindow() != window) throw new InvalidOperationException("The isolated test popup is not foreground; desktop samples would be invalid");
-        DragResult result = new DragResult { HitTest = hitTest };
+        DragResult result = new DragResult { HitTest = hitTest, FullWindowDragging = GetFullWindowDragging() };
         GetWindowRect(window, out result.Before);
         Point start = ResizeHitPoint(window, hitTest), saved; GetCursorPos(out saved);
         Dictionary<string, long> before = new Dictionary<string, long>();
@@ -309,24 +339,43 @@ public static class QuickPasteProbe {
             } catch (Exception exception) { captureError = exception; }
         });
         sampler.IsBackground = true;
-        SetCursorPos(start.X, start.Y); Thread.Sleep(30);
+        if (!SetCursorPos(start.X, start.Y)) throw new InvalidOperationException("Cannot position the isolated runner mouse");
+        Thread.Sleep(30); GetCursorPos(out result.StartCursor);
+        List<DragInputStep> inputSteps = new List<DragInputStep>();
         sampler.Start();
         try {
+            if (!result.FullWindowDragging) throw new InvalidOperationException("Live window dragging is disabled; an outline-only loop cannot validate rendering");
             MouseButton(2); // MOUSEEVENTF_LEFTDOWN enters the real modal size loop.
-            Thread.Sleep(30);
+            long enterLimit = clock.ElapsedMilliseconds + 1000;
+            while (clock.ElapsedMilliseconds < enterLimit &&
+                   GetProp(window, "Ditto.Probe.WM_ENTERSIZEMOVE").ToInt64() == before["WM_ENTERSIZEMOVE"]) Thread.Sleep(5);
+            result.EnteredBeforeMovement = GetProp(window, "Ditto.Probe.WM_ENTERSIZEMOVE").ToInt64() > before["WM_ENTERSIZEMOVE"];
+            if (!result.EnteredBeforeMovement) throw new InvalidOperationException("Real mouse input did not enter the modal size loop before movement");
             int dx = hitTest == 10 || hitTest == 13 || hitTest == 16 ? -1 : hitTest == 11 || hitTest == 14 || hitTest == 17 ? 1 : 0;
             int dy = hitTest == 12 || hitTest == 13 || hitTest == 14 ? -1 : hitTest == 15 || hitTest == 16 || hitTest == 17 ? 1 : 0;
-            for (int step = 1; step <= 48; ++step) {
-                int offset = 4 * (step <= 24 ? step : 48 - step);
-                if (!SetCursorPos(start.X + dx * offset, start.Y + dy * offset)) throw new InvalidOperationException("Cannot move the isolated runner mouse");
-                Thread.Sleep(20);
+            // Repeat at the original 4px/20ms speed. Extending the input rather
+            // than slowing it gives the hosted desktop time for >=20 samples.
+            for (int step = 1; step <= result.Cycles * result.StepsPerCycle; ++step) {
+                int offset = DragOffset(step), x = start.X + dx * offset, y = start.Y + dy * offset;
+                if (!SetCursorPos(x, y)) throw new InvalidOperationException("Cannot move the isolated runner mouse");
+                Thread.Sleep(result.StepDelayMs);
+                Point actual; Rect bounds;
+                if (!GetCursorPos(out actual) || !GetWindowRect(window, out bounds)) throw new InvalidOperationException("Cannot inspect the real drag input");
+                inputSteps.Add(new DragInputStep { Cycle = (step - 1) / result.StepsPerCycle + 1, Step = step,
+                    RequestedX = x, RequestedY = y, ActualX = actual.X, ActualY = actual.Y,
+                    LeftButtonDown = (GetAsyncKeyState(1) & 0x8000) != 0, ElapsedMs = clock.ElapsedMilliseconds,
+                    WindowWidth = bounds.Right - bounds.Left, WindowHeight = bounds.Bottom - bounds.Top });
             }
+        } catch (Exception exception) {
+            result.InputError = exception.ToString();
         } finally {
-            try { MouseButton(4); Thread.Sleep(40); } finally { Volatile.Write(ref running, 0); sampler.Join(3000); SetCursorPos(saved.X, saved.Y); }
+            try { MouseButton(4); Thread.Sleep(40); }
+            catch (Exception exception) { result.InputError = (result.InputError ?? "") + exception.ToString(); }
+            finally { Volatile.Write(ref running, 0); sampler.Join(3000); SetCursorPos(saved.X, saved.Y); }
         }
         if (sampler.IsAlive) throw new InvalidOperationException("Desktop sampler did not terminate");
-        if (captureError != null) throw new InvalidOperationException("Continuous desktop sampling failed", captureError);
-        result.DurationMs = clock.ElapsedMilliseconds; result.Frames = frames.ToArray();
+        if (captureError != null) result.CaptureError = captureError.ToString();
+        result.DurationMs = clock.ElapsedMilliseconds; result.Frames = frames.ToArray(); result.InputSteps = inputSteps.ToArray();
         GetWindowRect(window, out result.After);
         foreach (DesktopFrame frame in result.Frames) {
             result.MaxWidthChange = Math.Max(result.MaxWidthChange, Math.Abs(frame.WindowWidth - (result.Before.Right - result.Before.Left)));
@@ -682,10 +731,13 @@ function Test-DesktopResize([IntPtr]$Window, [IntPtr]$List, [string]$Name) {
         @(13,'top-left'), @(14,'top-right'), @(16,'bottom-left'), @(17,'bottom-right'))) {
         if (-not [QuickPasteProbe]::MoveWindow($Window, 180, 120, 420, 540, $true)) { throw 'Cannot position the isolated desktop drag test' }
         Start-Sleep -Milliseconds 100
-        $drag = [QuickPasteProbe]::DragResizeDesktop($Window, $List, $target[0])
         $captureName = "desktop-drag-$Name-$($target[1])"
-        if ($drag.Frames.Length -eq 0) { throw "No desktop samples for $captureName" }
-        Save-DesktopContactSheet $drag $captureName
+        try { $drag = [QuickPasteProbe]::DragResizeDesktop($Window, $List, $target[0]) }
+        catch {
+            $script:probeResults.Add([ordered]@{name=$captureName; direction=$target[1]; failure=$_.Exception.ToString()})
+            throw
+        }
+        if ($drag.Frames.Length -gt 0) { Save-DesktopContactSheet $drag $captureName }
         $blankThreshold = [math]::Max(3, [int][math]::Floor($drag.Baseline.Edges / 12))
         $frames = @($drag.Frames | ForEach-Object { [ordered]@{elapsedMs=$_.ElapsedMs; width=$_.WindowWidth; height=$_.WindowHeight; edges=$_.Edges; windowEdges=$_.WindowEdges; nonClientEdges=$_.NonClientEdges; bottomEdges=$_.BottomEdges} })
         $gaps = @(for ($index = 1; $index -lt $frames.Count; ++$index) { $frames[$index].elapsedMs - $frames[$index - 1].elapsedMs })
@@ -699,7 +751,13 @@ function Test-DesktopResize([IntPtr]$Window, [IntPtr]$List, [string]$Name) {
             requestedSleepMs=8; actualMedianGapMs=$medianGap; actualMaxGapMs=$(if ($sortedGaps.Count) { $sortedGaps[-1] } else { 0 }); durationMs=$drag.DurationMs; frameCount=$frames.Count; baselineEdges=$drag.Baseline.Edges;
             blankThreshold=$blankThreshold; sampledBlankFrames=$blankFrames; baselineWindowEdges=$drag.Baseline.WindowEdges; baselineNonClientEdges=$drag.Baseline.NonClientEdges; baselineBottomEdges=$drag.Baseline.BottomEdges; maxWidthChange=$drag.MaxWidthChange; maxHeightChange=$drag.MaxHeightChange;
             messages=$drag.MessageDeltas; frames=$frames; contactSheet="$captureName.png";
-            coverage='48 real mouse steps, expanding 96px then returning. Whole-window contact sheets and NC/bottom edge activity accompany list blank checks. Samples cannot exclude sub-sample flashes or validate a physical display, high DPI, or another machine.'})
+            fullWindowDragging=$drag.FullWindowDragging; enteredBeforeMovement=$drag.EnteredBeforeMovement;
+            mouseCycles=$drag.Cycles; mouseStepsPerCycle=$drag.StepsPerCycle; requestedMouseStepMs=$drag.StepDelayMs;
+            startCursor=$drag.StartCursor; inputSteps=$drag.InputSteps; inputError=$drag.InputError; captureError=$drag.CaptureError;
+            coverage='3 cycles of 48 real mouse steps at 4px/20ms, each expanding 96px then returning with the button held. Whole-window contact sheets and NC/bottom edge activity accompany list blank checks. Samples cannot exclude sub-sample flashes or validate a physical display, high DPI, or another machine.'})
+        if (!$drag.FullWindowDragging -or !$drag.EnteredBeforeMovement -or $drag.InputError -or $drag.CaptureError -or $drag.InputSteps.Length -ne 144) {
+            throw "Real live-drag input or sampling failed for $captureName; inspect the retained input trace and errors"
+        }
         if ($drag.Frames.Length -lt 20) { throw "Too few continuous desktop samples for $captureName ($($drag.Frames.Length)); actual timestamps and contact sheet were retained" }
         if ($drag.MessageDeltas['WM_ENTERSIZEMOVE'] -ne 1 -or $drag.MessageDeltas['WM_EXITSIZEMOVE'] -ne 1 -or $drag.MessageDeltas['WM_SIZE'] -lt 10) {
             throw "Real modal resize loop or expected diagnostic counters missing for $captureName"
@@ -1081,30 +1139,62 @@ with sqlite3.connect(sys.argv[1]) as db:
     }
 }
 
+function Invoke-ProbeScenario([string]$Name, [int]$Radius, [string[]]$Options) {
+    try { return (Test-QuickPaste $Name $Radius $Options) }
+    catch {
+        $script:scenarioFailures.Add($Name)
+        $script:probeResults.Add([ordered]@{name="scenario-failed-$Name"; failure=$_.Exception.ToString()})
+        Write-Warning "Isolated scenario $Name failed; continuing independent configurations: $($_.Exception.Message)"
+        return $null
+    }
+}
+
 New-Item -ItemType Directory -Path checks -Force | Out-Null
+$script:scenarioFailures = [Collections.Generic.List[string]]::new()
+$script:resizeDesktopEnvironment = [ordered]@{setting='SPI_DRAGFULLWINDOWS'; original=$null; enabled=$null; restored=$null; persistedToProfile=$false; broadcast=$false}
+$originalFullWindowDragging = $null
 try {
-    $defaultRows = Test-QuickPaste 'default' 12 @()
-    $squareRows = Test-QuickPaste 'square' 0 @('QuickPasteCornerRadius=0', 'FirstTenHotKeysFontSize=14', 'ShowIfClipWasPasted=0', 'ShowScrollBar=1')
+    # Executed only after the hosted-runner guard at the top of this script.
+    # Outline-only dragging otherwise enters/exits sizing without any live WM_SIZE.
+    $originalFullWindowDragging = [QuickPasteProbe]::GetFullWindowDragging()
+    $script:resizeDesktopEnvironment.original = $originalFullWindowDragging
+    [QuickPasteProbe]::SetFullWindowDragging($true)
+    $script:resizeDesktopEnvironment.enabled = [QuickPasteProbe]::GetFullWindowDragging()
+    if (!$script:resizeDesktopEnvironment.enabled) { throw 'Could not enable live window contents while dragging on the isolated runner' }
+    $defaultRows = Invoke-ProbeScenario 'default' 12 @()
+    $squareRows = Invoke-ProbeScenario 'square' 0 @('QuickPasteCornerRadius=0', 'FirstTenHotKeysFontSize=14', 'ShowIfClipWasPasted=0', 'ShowScrollBar=1')
     $singleLine = @('QuickPasteCornerRadius=24', 'FirstTenHotKeysFontSize=24', 'LinesPerRow=1')
-    $largeRows = Test-QuickPaste 'large' 24 $singleLine
-    $hiddenRows = Test-QuickPaste 'hidden' 24 ($singleLine + 'ShowTextForFirstTenHotKeys=0')
-    if ($defaultRows -ne $squareRows -or $largeRows -ge $hiddenRows) {
-        throw 'Unexpected row height when changing or hiding the shortcut digits'
+    $largeRows = Invoke-ProbeScenario 'large' 24 $singleLine
+    $hiddenRows = Invoke-ProbeScenario 'hidden' 24 ($singleLine + 'ShowTextForFirstTenHotKeys=0')
+    if ($null -ne $defaultRows -and $null -ne $squareRows -and $null -ne $largeRows -and $null -ne $hiddenRows -and
+        ($defaultRows -ne $squareRows -or $largeRows -ge $hiddenRows)) {
+        $script:scenarioFailures.Add('row-height-comparison')
+        $script:probeResults.Add([ordered]@{name='scenario-failed-row-height-comparison'; failure='Unexpected row height when changing or hiding the shortcut digits'})
     }
     # Default caption is right. Cover the remaining edges and native scrollbar mode.
-    [void](Test-QuickPaste 'caption-bottom' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=2'))
-    [void](Test-QuickPaste 'caption-left' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=3'))
-    [void](Test-QuickPaste 'caption-top-native-scrollbar' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=4', 'UseModernScrollBar=0', 'ShowScrollBar=1'))
-    [void](Test-QuickPaste 'custom-font' 12 @('[DisplayFont6]', 'FaceName=Consolas', 'Height=-20', 'Weight=500', 'CharSet=1', 'Quality=5'))
-    [void](Test-QuickPaste 'colored-theme' 12 @('Theme2=Selenized Dark'))
+    [void](Invoke-ProbeScenario 'caption-bottom' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=2'))
+    [void](Invoke-ProbeScenario 'caption-left' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=3'))
+    [void](Invoke-ProbeScenario 'caption-top-native-scrollbar' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=4', 'UseModernScrollBar=0', 'ShowScrollBar=1'))
+    [void](Invoke-ProbeScenario 'custom-font' 12 @('[DisplayFont6]', 'FaceName=Consolas', 'Height=-20', 'Weight=500', 'CharSet=1', 'Quality=5'))
+    [void](Invoke-ProbeScenario 'colored-theme' 12 @('Theme2=Selenized Dark'))
     $colorOptions = @('ShowScrollBar=1', 'ShowIfClipWasPasted=1', 'FindAsYouType=1')
     foreach ($role in $script:uiColorRgb.Keys) {
         $rgb = $script:uiColorRgb[$role]
         $color = [int]$rgb[0] -bor ([int]$rgb[1] -shl 8) -bor ([int]$rgb[2] -shl 16)
         $colorOptions += "UiColor$role=$color"
     }
-    [void](Test-QuickPaste 'custom-colors' 12 $colorOptions)
+    [void](Invoke-ProbeScenario 'custom-colors' 12 $colorOptions)
+    if ($script:scenarioFailures.Count) { throw "Isolated window scenarios failed: $($script:scenarioFailures -join ', ')" }
 } finally {
-    [ordered]@{environment='Isolated GitHub-hosted Windows'; dpiCoverage='Actual runner DPI only; no fabricated WM_DPICHANGED. Real high-DPI startup and monitor migration require physical-machine testing.';
-        checks=$script:probeResults} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath 'checks/window-checks.json' -Encoding utf8
+    try {
+        if ($null -ne $originalFullWindowDragging) {
+            [QuickPasteProbe]::SetFullWindowDragging($originalFullWindowDragging)
+            $script:resizeDesktopEnvironment.restored = [QuickPasteProbe]::GetFullWindowDragging()
+            if ($script:resizeDesktopEnvironment.restored -ne $originalFullWindowDragging) { throw 'Could not restore the isolated runner live-drag setting' }
+        }
+    } finally {
+        [ordered]@{environment='Isolated GitHub-hosted Windows'; dpiCoverage='Actual runner DPI only; no fabricated WM_DPICHANGED. Real high-DPI startup and monitor migration require physical-machine testing.';
+            resizeDesktopEnvironment=$script:resizeDesktopEnvironment; scenarioFailures=@($script:scenarioFailures);
+            checks=$script:probeResults} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath 'checks/window-checks.json' -Encoding utf8
+    }
 }
