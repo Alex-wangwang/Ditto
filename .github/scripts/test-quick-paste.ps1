@@ -651,9 +651,10 @@ function Test-ResizeSequence([IntPtr]$Window, [IntPtr]$List, [int]$Radius) {
 }
 
 function Save-DesktopContactSheet($Drag, [string]$Name) {
-    $indices = @(0, [int]($Drag.Frames.Length / 7), [int](2 * $Drag.Frames.Length / 7),
-        [int](3 * $Drag.Frames.Length / 7), [int](4 * $Drag.Frames.Length / 7),
-        [int](5 * $Drag.Frames.Length / 7), [int](6 * $Drag.Frames.Length / 7), ($Drag.Frames.Length - 1))
+    $lastFrame = $Drag.Frames.Length - 1
+    $indices = @(0, [int]($lastFrame / 7), [int](2 * $lastFrame / 7),
+        [int](3 * $lastFrame / 7), [int](4 * $lastFrame / 7),
+        [int](5 * $lastFrame / 7), [int](6 * $lastFrame / 7), $lastFrame)
     $sheet = [Drawing.Bitmap]::new(4 * 192, 2 * 278, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
     $graphics = [Drawing.Graphics]::FromImage($sheet)
     $font = [Drawing.Font]::new('Segoe UI', 8)
@@ -666,7 +667,8 @@ function Save-DesktopContactSheet($Drag, [string]$Name) {
                 $locked = $image.LockBits([Drawing.Rectangle]::new(0, 0, 192, 256), [Drawing.Imaging.ImageLockMode]::WriteOnly, $image.PixelFormat)
                 try { [Runtime.InteropServices.Marshal]::Copy($frame.WindowPixels, 0, $locked.Scan0, $frame.WindowPixels.Length) }
                 finally { $image.UnlockBits($locked) }
-                $x, $y = ($tile % 4) * 192, [int][math]::Floor($tile / 4) * 278
+                $x = ($tile % 4) * 192
+                $y = [int][math]::Floor($tile / 4) * 278
                 $graphics.DrawImageUnscaled($image, $x, $y)
                 $graphics.DrawString("$($frame.ElapsedMs)ms  $($frame.WindowWidth)x$($frame.WindowHeight)  edges:$($frame.Edges)", $font, [Drawing.Brushes]::Black, $x, ($y + 256))
             } finally { $image.Dispose() }
