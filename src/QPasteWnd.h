@@ -495,6 +495,7 @@ protected:
     afx_msg LRESULT OnSelectAll(WPARAM wParam, LPARAM lParam);
 	afx_msg LRESULT OnShowHideScrollBar(WPARAM wParam, LPARAM lParam);
 	afx_msg LRESULT OnUpdateScrollBar(WPARAM wParam, LPARAM lParam);
+	afx_msg LRESULT OnUpdateScrollBarRegion(WPARAM wParam, LPARAM lParam);
 	afx_msg void OnMenuSearchDescription();
 	afx_msg void OnMenuSearchFullText();
 	afx_msg void OnMenuSearchQuickPaste();

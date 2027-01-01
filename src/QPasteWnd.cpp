@@ -227,6 +227,7 @@ BEGIN_MESSAGE_MAP(CQPasteWnd, CWndEx)
 	ON_MESSAGE(NM_ALL_SELECTED, OnSelectAll)
 	ON_MESSAGE(NM_SHOW_HIDE_SCROLLBARS, OnShowHideScrollBar)
 	ON_MESSAGE(NM_UPDATE_SCROLLBAR, OnUpdateScrollBar)
+	ON_MESSAGE(NM_UPDATE_SCROLLBAR_REGION, OnUpdateScrollBarRegion)
 	ON_MESSAGE(NM_CANCEL_SEARCH, OnCancelFilter)
 	ON_MESSAGE(NM_POST_OPTIONS_WINDOW, OnPostOptions)
 	ON_COMMAND(ID_MENU_SEARCHDESCRIPTION, OnMenuSearchDescription)
@@ -1187,6 +1188,10 @@ BOOL CQPasteWnd::ShowQPasteWindow(BOOL bFillList)
 
 	//Ensure we have the latest theme file, this checks the last write time so it doesn't read the file each time
 	CGetSetOptions::m_Theme.Load(CGetSetOptions::GetTheme(), false, true);
+	// Theme files can change while the popup is hidden. Refresh cached colors
+	// before the native list paints its empty area or the overlays are shown.
+	m_lstHeader.SetBkColor(CGetSetOptions::m_Theme.MainWindowBG());
+	RefreshScrollBarColors();
 	m_ShowGroupsFolderBottom.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
 	m_BackButton.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
 	m_systemMenu.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
@@ -6864,6 +6869,18 @@ LRESULT CQPasteWnd::OnShowHideScrollBar(WPARAM wParam, LPARAM lParam)
 		m_showScrollBars = show;
 		MoveControls();
 	}
+	return 1;
+}
+
+LRESULT CQPasteWnd::OnUpdateScrollBarRegion(WPARAM wParam, LPARAM lParam)
+{
+	const HWND scrollbar = reinterpret_cast<HWND>(wParam);
+	if (m_movingControls ||
+		(scrollbar != m_modernScrollBar.GetSafeHwnd() && scrollbar != m_modernScrollBarHorz.GetSafeHwnd()))
+		return 0;
+	// MoveControls refreshes all regions once after its deferred layout.
+	// Independent hover/scroll updates must keep the mask in the new coordinates.
+	UpdateControlRegions();
 	return 1;
 }
 

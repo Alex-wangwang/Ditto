@@ -48,10 +48,104 @@ public static class QuickPasteProbe {
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW", SetLastError=true)]
+    static extern IntPtr ReadTextTimeout(IntPtr hwnd, int msg, IntPtr wp, System.Text.StringBuilder text, uint flags, uint timeout, out IntPtr result);
+    public static string ReadTextBounded(IntPtr window, string operation) {
+        IntPtr length = SendMessageBounded(window, 0xE, IntPtr.Zero, IntPtr.Zero, operation + " length"), result;
+        if (length.ToInt64() < 0 || length.ToInt64() > 4096) throw new InvalidOperationException("Unexpected isolated control text length");
+        var text = new System.Text.StringBuilder(length.ToInt32() + 1);
+        if (ReadTextTimeout(window, 0xD, (IntPtr)text.Capacity, text, 0x23, 2000, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("Timed out or failed during " + operation);
+        return text.ToString();
+    }
+    public static void RequireWindow(IntPtr window, uint processId, string operation) {
+        uint owner;
+        if (window == IntPtr.Zero || !IsWindow(window) || !IsWindowVisible(window) ||
+            GetWindowThreadProcessId(window, out owner) == 0 || owner != processId)
+            throw new InvalidOperationException("Invalid, hidden, or foreign HWND during " + operation + "; HWND=" + window);
+    }
+    public static void PostChecked(IntPtr window, uint processId, int message, IntPtr wp, IntPtr lp, string operation) {
+        RequireWindow(window, processId, operation);
+        if (!PostMessage(window, message, wp, lp)) throw new InvalidOperationException("Cannot queue " + operation);
+    }
+    public static void ActivateChecked(IntPtr window, uint processId) {
+        RequireWindow(window, processId, "activate isolated window");
+        SetForegroundWindow(window);
+        Thread.Sleep(80);
+        if (GetForegroundWindow() != window) throw new InvalidOperationException("Isolated window did not become foreground; HWND=" + window);
+    }
+    public static IntPtr UniqueVisibleEdit(IntPtr grid, uint processId) {
+        var edits = new List<IntPtr>();
+        EnumChildWindows(grid, (hwnd, data) => { if (WindowClass(hwnd) == "Edit" && IsWindowVisible(hwnd)) edits.Add(hwnd); return true; }, IntPtr.Zero);
+        if (edits.Count == 0) return IntPtr.Zero;
+        if (edits.Count != 1) throw new InvalidOperationException("Expected one native color Edit, found " + edits.Count);
+        RequireWindow(edits[0], processId, "find native color Edit");
+        return edits[0];
+    }
+    public sealed class ColorValueTarget {
+        public Rect Swatch; public int ExactPixels, CandidateCount; public Point GridClientPoint;
+    }
+    public static ColorValueTarget FindColorValueTarget(byte[] pixels, int stride, int width, int height, Rect grid, int color, int dpi) {
+        int left=Math.Max(0,grid.Left), top=Math.Max(0,grid.Top), right=Math.Min(width,grid.Right), bottom=Math.Min(height,grid.Bottom);
+        if (pixels.Length < stride * height || stride < width * 3 || left >= right || top >= bottom)
+            throw new InvalidOperationException("Invalid native property-grid sample");
+        bool[] visited=new bool[width*height]; var candidates=new List<ColorValueTarget>();
+        int minimum=Math.Max(3,(int)Math.Floor(6*dpi/96.0)), maximum=(int)Math.Floor(32*dpi/96.0+0.5);
+        for(int y=top;y<bottom;y++) for(int x=left;x<right;x++) {
+            int seed=y*width+x, offset=y*stride+x*3;
+            if(visited[seed] || pixels[offset] != ((color>>16)&255) || pixels[offset+1] != ((color>>8)&255) || pixels[offset+2] != (color&255)) continue;
+            var queue=new Queue<int>();queue.Enqueue(seed);visited[seed]=true;
+            int minX=x,maxX=x,minY=y,maxY=y,count=0;
+            while(queue.Count>0) {
+                int current=queue.Dequeue(), cx=current%width,cy=current/width;count++;
+                minX=Math.Min(minX,cx);maxX=Math.Max(maxX,cx);minY=Math.Min(minY,cy);maxY=Math.Max(maxY,cy);
+                int[] neighbors={current-1,current+1,current-width,current+width};
+                foreach(int next in neighbors) {
+                    int nx=next%width,ny=next/width;
+                    if(next<0 || nx<left || nx>=right || ny<top || ny>=bottom || Math.Abs(nx-cx)+Math.Abs(ny-cy)!=1 || visited[next]) continue;
+                    int at=ny*stride+nx*3;
+                    if(pixels[at] != ((color>>16)&255) || pixels[at+1] != ((color>>8)&255) || pixels[at+2] != (color&255)) continue;
+                    visited[next]=true;queue.Enqueue(next);
+                }
+            }
+            int w=maxX-minX+1,h=maxY-minY+1;
+            if(w>=minimum && h>=minimum && w<=maximum && h<=maximum && Math.Abs(w-h)<=Math.Max(2,dpi/96) && count>=w*h*0.9)
+                candidates.Add(new ColorValueTarget{Swatch=new Rect{Left=minX,Top=minY,Right=maxX+1,Bottom=maxY+1},ExactPixels=count});
+        }
+        if(candidates.Count!=1) throw new InvalidOperationException("Expected one exact native marker-color swatch, found " + candidates.Count);
+        ColorValueTarget target=candidates[0];target.CandidateCount=candidates.Count;
+        int swatchWidth=target.Swatch.Right-target.Swatch.Left;
+        int clickX=target.Swatch.Right+2*swatchWidth,clickY=(target.Swatch.Top+target.Swatch.Bottom)/2;
+        if(clickX>=right-(int)Math.Floor(24*dpi/96.0+0.5)) throw new InvalidOperationException("Native marker-color text cell is too narrow");
+        target.GridClientPoint=new Point{X=clickX-grid.Left,Y=clickY-grid.Top};
+        return target;
+    }
+    public static ColorValueTarget OpenColorValue(IntPtr dialog, IntPtr grid, uint processId, int color) {
+        RequireWindow(dialog,processId,"locate color dialog");RequireWindow(grid,processId,"locate native color grid");
+        if(!IsChild(dialog,grid)) throw new InvalidOperationException("Color grid is not a child of its dialog");
+        ActivateChecked(dialog,processId);
+        DesktopFrame sample=CaptureWindowColors(dialog,grid);Rect outer,client;Point origin=new Point();
+        if(!GetWindowRect(dialog,out outer) || !GetClientRect(grid,out client) || !ClientToScreen(grid,ref origin))
+            throw new InvalidOperationException("Cannot locate native color value cell");
+        Rect relative=new Rect{Left=origin.X-outer.Left,Top=origin.Y-outer.Top,Right=origin.X-outer.Left+client.Right,Bottom=origin.Y-outer.Top+client.Bottom};
+        ColorValueTarget target=FindColorValueTarget(sample.WindowNativePixels,sample.WindowStride,sample.WindowWidth,sample.WindowHeight,relative,color,GetDpiForWindow(grid));
+        RequireWindow(dialog,processId,"click live native color dialog");RequireWindow(grid,processId,"click live native color grid");
+        PostClick(grid,target.GridClientPoint.X,target.GridClientPoint.Y);
+        return target;
+    }
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
-    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
+    public static IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp) {
+        return SendMessageBounded(hwnd, msg, wp, lp, "query isolated native control");
+    }
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr SendText(IntPtr hwnd, int msg, IntPtr wp, string text);
+    public static IntPtr SendText(IntPtr hwnd, int msg, IntPtr wp, string text) {
+        IntPtr result;
+        if (SendTextTimeout(hwnd, msg, wp, text, 0x23, 2000, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("Timed out or failed sending isolated control text; HWND=" + hwnd + ", Win32=" + Marshal.GetLastWin32Error());
+        return result;
+    }
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW", SetLastError=true)]
     static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW", SetLastError=true)]
@@ -170,20 +264,26 @@ public static class QuickPasteProbe {
         GetWindowThreadProcessId(tree, out owner);
         if (owner != expectedProcessId) throw new InvalidOperationException("Unexpected test tree owner");
         IntPtr process = OpenProcess(0x38, false, owner), buffer = IntPtr.Zero;
+        bool queryMayStillBeRunning = false;
         if (process == IntPtr.Zero) throw new InvalidOperationException("Cannot open the test process");
         try {
             buffer = VirtualAllocEx(process, IntPtr.Zero, (UIntPtr)16, 0x3000, 4);
             byte[] bytes = new byte[16];
             Array.Copy(BitConverter.GetBytes(item.ToInt64()), bytes, IntPtr.Size);
             UIntPtr transferred;
-            if (buffer == IntPtr.Zero || !WriteProcessMemory(process, buffer, bytes, (UIntPtr)16, out transferred) || transferred.ToUInt64() != 16 ||
-                SendMessage(tree, 0x1104, (IntPtr)1, buffer) == IntPtr.Zero ||
-                !ReadProcessMemory(process, buffer, bytes, (UIntPtr)16, out transferred) || transferred.ToUInt64() != 16)
+            if (buffer == IntPtr.Zero || !WriteProcessMemory(process, buffer, bytes, (UIntPtr)16, out transferred) || transferred.ToUInt64() != 16)
+                throw new InvalidOperationException("Cannot allocate the test tree's query buffer");
+            queryMayStillBeRunning = true;
+            IntPtr queried = SendMessage(tree, 0x1104, (IntPtr)1, buffer);
+            queryMayStillBeRunning = false;
+            if (queried == IntPtr.Zero || !ReadProcessMemory(process, buffer, bytes, (UIntPtr)16, out transferred) || transferred.ToUInt64() != 16)
                 throw new InvalidOperationException("Cannot read the test tree's item rectangle");
             return new Rect { Left=BitConverter.ToInt32(bytes, 0), Top=BitConverter.ToInt32(bytes, 4),
                 Right=BitConverter.ToInt32(bytes, 8), Bottom=BitConverter.ToInt32(bytes, 12) };
         } finally {
-            if (buffer != IntPtr.Zero) VirtualFreeEx(process, buffer, UIntPtr.Zero, 0x8000);
+            // A timed-out receiver can still use a WM_USER query pointer. Keep
+            // this one page until the disposable process exits in scenario cleanup.
+            if (buffer != IntPtr.Zero && !queryMayStillBeRunning) VirtualFreeEx(process, buffer, UIntPtr.Zero, 0x8000);
             CloseHandle(process);
         }
     }
@@ -369,6 +469,17 @@ public static class QuickPasteProbe {
         for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
             int i = y * stride + x * 3;
             if (pixels[i] == b && pixels[i + 1] == g && pixels[i + 2] == r) ++count;
+        }
+        return count;
+    }
+    public static int CountExactColorRect(byte[] pixels, int stride, int width, int height, Rect area, int color) {
+        if (area.Left < 0 || area.Top < 0 || area.Right > width || area.Bottom > height ||
+            area.Right <= area.Left || area.Bottom <= area.Top || stride < width * 3 || pixels.Length < stride * height)
+            throw new InvalidOperationException("Invalid exact-color sample rectangle");
+        int count=0, r=color&255, g=(color>>8)&255, b=(color>>16)&255;
+        for (int y=area.Top; y<area.Bottom; y++) for (int x=area.Left; x<area.Right; x++) {
+            int i=y*stride+x*3;
+            if (pixels[i]==b && pixels[i+1]==g && pixels[i+2]==r) count++;
         }
         return count;
     }
@@ -1031,100 +1142,239 @@ function Test-ColorOverrides([IntPtr]$Window, [IntPtr]$List, [string]$Settings) 
     }
 }
 
-function Edit-ProbePastedColor([IntPtr]$Popup, [int]$ProcessId, [string]$Hex, [bool]$Save) {
-    $stage = if ($Save) { 'commit' } else { 'cancel' }
-    Write-ColorProgress "editor-$stage-open-options"
-    [void][QuickPasteProbe]::PostMessage($Popup, 0x111, 32805, 0)
-    $limit = [DateTime]::UtcNow.AddSeconds(10)
-    $options, $advancedButton = [IntPtr]::Zero, [IntPtr]::Zero
-    do {
-        Start-Sleep -Milliseconds 100
-        foreach ($window in [QuickPasteProbe]::ProcessWindows($ProcessId)) {
-            $button = [QuickPasteProbe]::FindVisibleControl($window, 2124)
-            if ($button -ne [IntPtr]::Zero) { $options = $window; $advancedButton = $button; break }
+function Save-ColorFailureImage([IntPtr[]]$Windows, [int]$ProcessId, [string]$Name) {
+    foreach ($window in $Windows) {
+        if ($window -eq [IntPtr]::Zero -or -not [QuickPasteProbe]::IsWindow($window) -or -not [QuickPasteProbe]::IsWindowVisible($window)) { continue }
+        try {
+            [QuickPasteProbe]::RequireWindow($window, $ProcessId, 'retain isolated editor failure screenshot')
+            Save-ColorProbeImage $window $Name
+            return
         }
-        if ([DateTime]::UtcNow -gt $limit) { throw 'Options did not open for the marker color editor test' }
-    } until ($advancedButton -ne [IntPtr]::Zero)
-    Write-ColorProgress "editor-$stage-open-advanced"
-    [void][QuickPasteProbe]::PostMessage($advancedButton, 0xF5, 0, 0)
-    $limit = [DateTime]::UtcNow.AddSeconds(10)
-    $dialog = [IntPtr]::Zero
-    do {
-        Start-Sleep -Milliseconds 100
-        foreach ($window in [QuickPasteProbe]::ProcessWindows($ProcessId)) {
-            if ([QuickPasteProbe]::GetDlgItem($window, 2121) -ne [IntPtr]::Zero -and
-                [QuickPasteProbe]::GetDlgItem($window, 5001) -ne [IntPtr]::Zero) { $dialog = $window; break }
-        }
-        if ([DateTime]::UtcNow -gt $limit) { throw 'Advanced options did not open for the marker color editor test' }
-    } until ($dialog -ne [IntPtr]::Zero)
-    try {
-        $filter = [QuickPasteProbe]::GetDlgItem($dialog, 5001)
-        $grid = [QuickPasteProbe]::GetDlgItem($dialog, 2121)
-        Write-ColorProgress "editor-$stage-filter"
-        [QuickPasteProbe]::SendTextBounded($filter, 'Pasted indicator', 'filter the native color property')
-        Start-Sleep -Milliseconds 120
-        [void][QuickPasteProbe]::PostMessage($dialog, 0x28, $grid, 1) # WM_NEXTDLGCTL assigns real focus in the dialog thread.
-        Start-Sleep -Milliseconds 80
-        $edit = [IntPtr]::Zero
-        foreach ($key in 0x71, 0x0D) { # F2 / Enter, supported keyboard edit paths vary between MFC versions.
-            Write-ColorProgress "editor-$stage-key-$key" '' (Get-ColorEditorState $ProcessId $grid)
-            [void][QuickPasteProbe]::PostMessage($grid, 0x100, $key, 0)
-            [void][QuickPasteProbe]::PostMessage($grid, 0x101, $key, 0)
-            Start-Sleep -Milliseconds 100
-            $edit = [QuickPasteProbe]::FindVisibleEdit($grid)
-            if ($edit -ne [IntPtr]::Zero) { break }
-        }
-        if ($edit -eq [IntPtr]::Zero) {
-            [void][QuickPasteProbe]::PostMessage($grid, 0x102, 0x31, 0) # Typing starts an in-place edit on MFC versions using OnChar.
-            Start-Sleep -Milliseconds 100
-            $edit = [QuickPasteProbe]::FindVisibleEdit($grid)
-        }
-        if ($edit -eq [IntPtr]::Zero) {
-            Write-ColorProgress "editor-$stage-unavailable" '' (Get-ColorEditorState $ProcessId $grid)
-            Save-ColorProbeImage $dialog 'colors-edit-unavailable'
-            throw 'The native MFC marker color editor did not expose an in-place Edit; see colors-edit-unavailable.png'
-        }
-        Write-ColorProgress "editor-$stage-enter-hex"
-        [QuickPasteProbe]::SendTextBounded($edit, $Hex, 'enter native marker color hex')
-        $editLength = [QuickPasteProbe]::SendMessageBounded($edit, 0xE, 0, 0, 'read native color edit text length').ToInt32()
-        Write-ColorProgress "editor-$stage-hex-entered" '' ([ordered]@{edit=$edit.ToInt64(); class=[QuickPasteProbe]::WindowClass($edit); inputHex=$Hex; textLength=$editLength})
-        Save-ColorProbeImage $dialog "colors-edit-$stage"
-        Write-ColorProgress "editor-$stage-close"
-        # CAdvGeneral::OnOK calls EndEditItem, so this exercises the actual
-        # CMFCPropertyGridColorProperty parser and ordinary persistence path.
-        [void][QuickPasteProbe]::PostMessage($dialog, 0x111, $(if ($Save) { 1 } else { 2 }), 0)
-        $limit = [DateTime]::UtcNow.AddSeconds(5)
-        while ([QuickPasteProbe]::IsWindowVisible($dialog)) {
-            Start-Sleep -Milliseconds 100
-            if ([DateTime]::UtcNow -gt $limit) {
-                Write-ColorProgress "editor-$stage-close-timeout" '' (Get-ColorEditorState $ProcessId $grid)
-                Save-ColorProbeImage $dialog "colors-edit-$stage-close-timeout"
-                throw "Native color dialog did not close after $stage"
-            }
-        }
-    } finally {
-        if ([QuickPasteProbe]::IsWindowVisible($dialog)) { [void][QuickPasteProbe]::PostMessage($dialog, 0x111, 2, 0) }
-        [void][QuickPasteProbe]::PostMessage($options, 0x10, 0, 0)
-        Start-Sleep -Milliseconds 200
+        catch { Write-Warning "Could not retain native editor diagnostics for HWND $($window): $($_.Exception.Message)" }
     }
 }
 
-function Test-ColorEditing([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [string]$Settings) {
+function Get-ColorSetting([string]$Settings, [string]$Role) {
+    $matches = [regex]::Matches((Get-Content -LiteralPath $Settings -Raw), "(?m)^UiColor$Role=(-?\d+)\r?$")
+    if ($matches.Count -ne 1) { throw "Expected one isolated UiColor$Role setting, found $($matches.Count)" }
+    $value = [int]$matches[0].Groups[1].Value
+    if ($value -lt 0 -or $value -gt 0xFFFFFF) { throw "Expected a custom color for isolated UiColor$Role, observed $value" }
+    return $value
+}
+
+function Wait-ColorWindowClosed([IntPtr]$Window, [int]$ProcessId, [string]$Operation) {
+    $limit = [DateTime]::UtcNow.AddSeconds(5)
+    while ([QuickPasteProbe]::IsWindow($Window) -and [QuickPasteProbe]::IsWindowVisible($Window)) {
+        [QuickPasteProbe]::RequireWindow($Window, $ProcessId, $Operation)
+        Start-Sleep -Milliseconds 80
+        if ([DateTime]::UtcNow -gt $limit) { throw "Isolated window did not close during $Operation" }
+    }
+}
+
+function Edit-ProbePastedColor([IntPtr]$Popup, [int]$ProcessId, [string]$Hex, [bool]$Save, [int]$ExpectedColor) {
+    if ($Hex -notmatch '^[0-9A-F]{6}$') { throw 'Expected six uppercase RRGGBB digits for the native marker editor' }
+    $stage = if ($Save) { 'commit' } else { 'cancel' }
+    $dialog, $options, $grid = [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero
+    $primaryFailure = $null
+    try {
+        Write-ColorProgress "editor-$stage-open-options"
+        [QuickPasteProbe]::PostChecked($Popup, $ProcessId, 0x111, 32805, 0, 'open isolated Options')
+        $limit = [DateTime]::UtcNow.AddSeconds(10)
+        $advancedButton = [IntPtr]::Zero
+        do {
+            Start-Sleep -Milliseconds 80
+            $found = @(foreach ($window in [QuickPasteProbe]::ProcessWindows($ProcessId)) {
+                $button = [QuickPasteProbe]::FindVisibleControl($window, 2124)
+                if ($button -ne [IntPtr]::Zero) { [ordered]@{window=$window; button=$button} }
+            })
+            if ($found.Count -gt 1) { throw 'Multiple isolated Options dialogs expose the Advanced button' }
+            if ($found.Count -eq 1) { $options=$found[0].window; $advancedButton=$found[0].button }
+            if ([DateTime]::UtcNow -gt $limit) { throw 'Options did not open for the marker color editor test' }
+        } until ($advancedButton -ne [IntPtr]::Zero)
+        Write-ColorProgress "editor-$stage-open-advanced"
+        [QuickPasteProbe]::PostChecked($advancedButton, $ProcessId, 0xF5, 0, 0, 'click isolated Advanced button')
+        $limit = [DateTime]::UtcNow.AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 80
+            $dialogs = @([QuickPasteProbe]::ProcessWindows($ProcessId) | Where-Object {
+                [QuickPasteProbe]::GetDlgItem($_, 2121) -ne [IntPtr]::Zero -and [QuickPasteProbe]::GetDlgItem($_, 5001) -ne [IntPtr]::Zero
+            })
+            if ($dialogs.Count -gt 1) { throw 'Multiple isolated Advanced dialogs expose the native grid' }
+            if ($dialogs.Count -eq 1) { $dialog=$dialogs[0] }
+            if ([DateTime]::UtcNow -gt $limit) { throw 'Advanced options did not open for the marker color editor test' }
+        } until ($dialog -ne [IntPtr]::Zero)
+        $filter = [QuickPasteProbe]::GetDlgItem($dialog, 5001)
+        $grid = [QuickPasteProbe]::GetDlgItem($dialog, 2121)
+        [QuickPasteProbe]::RequireWindow($filter, $ProcessId, 'locate native marker search')
+        Write-ColorProgress "editor-$stage-filter"
+        # Search retains the English name in every language and selects/scrolls the match.
+        [QuickPasteProbe]::SendTextBounded($filter, 'Pasted indicator', 'find the native marker color property')
+        Start-Sleep -Milliseconds 150
+        # The fixture assigns this property a unique RGB value. Find its real visible
+        # swatch, then click the adjacent value text through MFC's mouse handler.
+        $target = [QuickPasteProbe]::OpenColorValue($dialog, $grid, $ProcessId, $ExpectedColor)
+        Write-ColorProgress "editor-$stage-value-click" '' $target
+        $limit = [DateTime]::UtcNow.AddSeconds(3)
+        do {
+            [QuickPasteProbe]::RequireWindow($dialog, $ProcessId, 'wait for native marker Edit')
+            [QuickPasteProbe]::RequireWindow($grid, $ProcessId, 'wait for native marker grid')
+            $edit = [QuickPasteProbe]::UniqueVisibleEdit($grid, $ProcessId)
+            if ($edit -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 80
+            if ([DateTime]::UtcNow -gt $limit) { throw 'Clicking the exact marker value cell did not expose a native Edit' }
+        } while ($true)
+        if (-not [QuickPasteProbe]::IsChild($grid, $edit)) { throw 'Native color Edit is not owned by its property grid' }
+        $editRect = Get-ProbeRect $edit
+        $dialogRect = Get-ProbeRect $dialog
+        $targetY = $dialogRect.Top + [int](($target.Swatch.Top + $target.Swatch.Bottom) / 2)
+        if ($targetY -lt $editRect.Top -or $targetY -ge $editRect.Bottom) { throw 'Native color Edit does not cover the identified marker value row' }
+        $beforeText = [QuickPasteProbe]::ReadTextBounded($edit, 'read original native marker color')
+        $expectedHex = '{0:X2}{1:X2}{2:X2}' -f ($ExpectedColor -band 255), (($ExpectedColor -shr 8) -band 255), (($ExpectedColor -shr 16) -band 255)
+        if ($beforeText.Trim().ToUpperInvariant() -ne $expectedHex) { throw "Native marker Edit initially contained '$beforeText', expected '$expectedHex'" }
+        [QuickPasteProbe]::SendTextBounded($edit, $Hex, 'enter native marker color hex')
+        [QuickPasteProbe]::RequireWindow($dialog, $ProcessId, 'verify live marker dialog after typing')
+        [QuickPasteProbe]::RequireWindow($edit, $ProcessId, 'verify live marker Edit after typing')
+        $readBack = [QuickPasteProbe]::ReadTextBounded($edit, 'read back native marker color hex')
+        if ($readBack -cne $Hex) { throw "Native marker Edit read back '$readBack', expected '$Hex'" }
+        Write-ColorProgress "editor-$stage-hex-entered" '' ([ordered]@{processId=$ProcessId; dialog=$dialog.ToInt64(); grid=$grid.ToInt64();
+            edit=$edit.ToInt64(); class=[QuickPasteProbe]::WindowClass($edit);
+            inputHex=$Hex; originalHex=$beforeText; readBackHex=$readBack; textLength=$readBack.Length; target=$target})
+        Save-ColorProbeImage $dialog "colors-edit-$stage"
+        Write-ColorProgress "editor-$stage-close"
+        # OK reaches EndEditItem -> the native hex parser -> ordinary persistence.
+        [QuickPasteProbe]::PostChecked($dialog, $ProcessId, 0x111, $(if ($Save) { 1 } else { 2 }), 0, "close native color editor with $stage")
+        Wait-ColorWindowClosed $dialog $ProcessId "native color $stage"
+    } catch {
+        $primaryFailure = $_
+        try { Write-ColorProgress "editor-$stage-failed" $primaryFailure.Exception.ToString() (Get-ColorEditorState $ProcessId $grid) }
+        catch { Write-Warning "Could not retain native editor state: $($_.Exception.Message)" }
+        Save-ColorFailureImage @($dialog, $options, $Popup) $ProcessId "colors-edit-$stage-failed"
+        throw $primaryFailure
+    } finally {
+        try {
+            if ([QuickPasteProbe]::IsWindow($dialog) -and [QuickPasteProbe]::IsWindowVisible($dialog)) {
+                [QuickPasteProbe]::PostChecked($dialog, $ProcessId, 0x111, 2, 0, 'cancel native editor during cleanup')
+                Wait-ColorWindowClosed $dialog $ProcessId 'native editor cleanup'
+            }
+            if ([QuickPasteProbe]::IsWindow($options) -and [QuickPasteProbe]::IsWindowVisible($options)) {
+                [QuickPasteProbe]::PostChecked($options, $ProcessId, 0x10, 0, 0, 'close isolated Options')
+                Wait-ColorWindowClosed $options $ProcessId 'isolated Options cleanup'
+            }
+        } catch {
+            if ($null -eq $primaryFailure) { throw }
+            Write-Warning "Native editor cleanup also failed: $($_.Exception.Message)"
+        }
+    }
+}
+
+function Test-ColorEditing([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [string]$Settings, [string]$Exe, [string]$Directory) {
     Write-ColorProgress 'editing-cancel-and-save'
-    $before = [regex]::Match((Get-Content -LiteralPath $Settings -Raw), '(?m)^UiColorClipPasted=(-?\d+)').Groups[1].Value
-    Edit-ProbePastedColor $Popup $ProcessId '1A5BCD' $false
-    $cancelled = [regex]::Match((Get-Content -LiteralPath $Settings -Raw), '(?m)^UiColorClipPasted=(-?\d+)').Groups[1].Value
+    $before = Get-ColorSetting $Settings 'ClipPasted'
+    $fixture = $script:uiColorRgb['ClipPasted']
+    $fixtureColor = [int]$fixture[0] -bor ([int]$fixture[1] -shl 8) -bor ([int]$fixture[2] -shl 16)
+    if ($before -ne $fixtureColor) { throw "The isolated native editor fixture color changed: $before, expected $fixtureColor" }
+    Edit-ProbePastedColor $Popup $ProcessId '1A5BCD' $false $before
+    $cancelled = Get-ColorSetting $Settings 'ClipPasted'
     if ($cancelled -ne $before) { throw 'Cancel persisted a marker color edit' }
-    Edit-ProbePastedColor $Popup $ProcessId '1A5BCD' $true
-    $saved = [regex]::Match((Get-Content -LiteralPath $Settings -Raw), '(?m)^UiColorClipPasted=(-?\d+)').Groups[1].Value
+    Invoke-ProbeCommand $Exe '/Open' $Directory
+    [QuickPasteProbe]::ActivateChecked($Popup, $ProcessId)
+    Edit-ProbePastedColor $Popup $ProcessId '1A5BCD' $true $before
+    $saved = Get-ColorSetting $Settings 'ClipPasted'
     $expected = 0xCD5B1A # COLORREF stores R in the low byte, unlike the editor's RRGGBB text.
     $script:probeResults.Add([ordered]@{name='colors-editing'; inputHex='1A5BCD'; expectedColorRef=$expected;
-        previousColorRef=[int]$before; cancelledColorRef=[int]$cancelled; savedColorRef=[int]$saved;
-        nativeEditor=$true; cancelPreserved=($cancelled -eq $before); parserAndSaveMatched=([int]$saved -eq $expected)})
-    if ([int]$saved -ne $expected) { throw "Native color parser/save returned $saved for RRGGBB 1A5BCD; expected COLORREF $expected" }
+        previousColorRef=$before; cancelledColorRef=$cancelled; savedColorRef=$saved;
+        nativeEditor=$true; cancelPreserved=($cancelled -eq $before); parserAndSaveMatched=($saved -eq $expected)})
+    if ($saved -ne $expected) { throw "Native color parser/save returned $saved for RRGGBB 1A5BCD; expected COLORREF $expected" }
     $script:uiColorRgb['ClipPasted'] = @(26,91,205)
+    Invoke-ProbeCommand $Exe '/Open' $Directory
+    [QuickPasteProbe]::ActivateChecked($Popup, $ProcessId)
     Test-ColorStage $Popup $List 'saved' @('ClipPasted')
 }
+
+function Test-LiveThemeReload([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [string]$Exe, [string]$Directory) {
+    $themePath = Join-Path $Directory 'Themes/Selenized Dark.xml'
+    $original = [IO.File]::ReadAllBytes($themePath)
+    $originalWrite = [IO.File]::GetLastWriteTimeUtc($themePath)
+    if ((Get-Content -LiteralPath (Join-Path $Directory 'Ditto.Settings') -Raw) -match '(?m)^UiColor') {
+        throw 'Live theme reload must run without custom marker overrides'
+    }
+    $before = [QuickPasteProbe]::SendMessage($List, 0x1000, 0, 0).ToInt32() # LVM_GETBKCOLOR
+    $colors = [ordered]@{MainWindowBG=0x53391F; ScrollBarThumb=0x6E14AA; ScrollBarThumbHover=0xAAA014; ScrollBarTrack=0x146E82}
+    $savedCursor = [QuickPasteProbe]::ReadCursor()
+    try {
+        Invoke-ProbeCommand $Exe '/Close' $Directory
+        Wait-ColorWindowClosed $Popup $ProcessId 'hide before live theme reload'
+        [xml]$theme = [Text.Encoding]::UTF8.GetString($original)
+        foreach ($key in $colors.Keys) {
+            $node = $theme.DocumentElement.SelectSingleNode($key)
+            if ($null -eq $node) { $node = $theme.CreateElement($key); [void]$theme.DocumentElement.AppendChild($node) }
+            $color = $colors[$key]
+            $node.InnerText = 'RGB({0},{1},{2})' -f ($color -band 255), (($color -shr 8) -band 255), (($color -shr 16) -band 255)
+        }
+        [IO.File]::WriteAllText($themePath, $theme.OuterXml, [Text.UTF8Encoding]::new($false))
+        [IO.File]::SetLastWriteTimeUtc($themePath, $originalWrite.AddSeconds(2))
+        $updatedWrite = [IO.File]::GetLastWriteTimeUtc($themePath)
+        if ($updatedWrite -eq $originalWrite) { throw 'Isolated theme timestamp did not change' }
+        Invoke-ProbeCommand $Exe '/Open' $Directory
+        [QuickPasteProbe]::ActivateChecked($Popup, $ProcessId)
+        $after = [QuickPasteProbe]::SendMessage($List, 0x1000, 0, 0).ToInt32()
+        if ($after -ne $colors.MainWindowBG -or $after -eq $before) { throw "Theme reload retained the list background: before=$before, after=$after" }
+        # Zero results hide the ListView behind a separate status control. Keep
+        # real rows and expose unused ListView area below them instead.
+        if (-not [QuickPasteProbe]::MoveWindow($Popup, 10, 10, 420, 600, $true)) { throw 'Cannot expose unused themed list area' }
+        Start-Sleep -Milliseconds 150
+        $itemCount = [QuickPasteProbe]::SendMessage($List, 0x1004, 0, 0).ToInt32()
+        $countPerPage = [QuickPasteProbe]::SendMessage($List, 0x1028, 0, 0).ToInt32()
+        $listVisible = [QuickPasteProbe]::IsWindowVisible($List)
+        if (-not $listVisible -or $itemCount -ne 11 -or $countPerPage -lt $itemCount + 2) { throw 'The live themed ListView has no verified unused visible area' }
+        $popupState = Get-ColorControlState $Popup
+        $listState = Get-ColorControlState $List
+        foreach ($state in $popupState, $listState) {
+            if (-not $state.visible -or -not $state.clientRectSucceeded -or -not $state.clientOriginSucceeded) { throw 'Cannot verify visible themed list client coordinates' }
+        }
+        $scale = [QuickPasteProbe]::GetDpiForWindow($Popup) / 96.0
+        $visibleLeft = [math]::Max($listState.clientOriginScreen.X, $popupState.clientOriginScreen.X)
+        $visibleRight = [math]::Min(($listState.clientOriginScreen.X + $listState.clientRect.Right), ($popupState.clientOriginScreen.X + $popupState.clientRect.Right))
+        $visibleBottom = [math]::Min(($listState.clientOriginScreen.Y + $listState.clientRect.Bottom), ($popupState.clientOriginScreen.Y + $popupState.clientRect.Bottom - [int][math]::Floor(33 * $scale + 0.5)))
+        $sampleRect = [QuickPasteProbe+Rect]::new()
+        $sampleRect.Left = $visibleLeft + [int][math]::Floor(24 * $scale + 0.5) - $popupState.rect.Left
+        $sampleRect.Right = $visibleRight - [int][math]::Floor(24 * $scale + 0.5) - $popupState.rect.Left
+        # Stay above the horizontal scrollbar, and inside the two spare rows.
+        $sampleRect.Top = $visibleBottom - [int][math]::Floor(24 * $scale + 0.5) - $popupState.rect.Top
+        $sampleRect.Bottom = $visibleBottom - [int][math]::Floor(16 * $scale + 0.5) - $popupState.rect.Top
+        $backgroundSampleArea = ($sampleRect.Right - $sampleRect.Left) * ($sampleRect.Bottom - $sampleRect.Top)
+        $minimumBackgroundPixels = [int][math]::Ceiling($backgroundSampleArea * 0.9)
+        $unused = [QuickPasteProbe]::CaptureWindowColors($Popup, $List)
+        $backgroundPixels = [QuickPasteProbe]::CountExactColorRect($unused.WindowNativePixels, $unused.WindowStride, $unused.WindowWidth, $unused.WindowHeight, $sampleRect, $colors.MainWindowBG)
+        if ($minimumBackgroundPixels -lt 1000 -or $backgroundPixels -lt $minimumBackgroundPixels) { throw 'Reloaded theme did not paint unused visible ListView pixels' }
+        $moved = [QuickPasteProbe]::MoveWindow($Popup, 10, 10, 340, 270, $true)
+        Start-Sleep -Milliseconds 150
+        $discovery = Get-ColorScrollDiscovery $Popup $List $moved
+        if (-not $moved -or $discovery.candidateCount -ne 1) { throw 'Expected one live themed modern scrollbar' }
+        $normalPointer = [QuickPasteProbe]::MoveCursorToWindow($List)
+        $normal = [QuickPasteProbe]::CaptureWindowColors($Popup, $List)
+        $normalThumb = [QuickPasteProbe]::CountExactColor($normal.WindowNativePixels, $normal.WindowStride, $normal.WindowWidth, $normal.WindowHeight, $colors.ScrollBarThumb)
+        $normalTrack = [QuickPasteProbe]::CountExactColor($normal.WindowNativePixels, $normal.WindowStride, $normal.WindowWidth, $normal.WindowHeight, $colors.ScrollBarTrack)
+        $hoverPointer = [QuickPasteProbe]::MoveCursorToWindow([IntPtr][long]$discovery.candidateHandles[0])
+        $hover = [QuickPasteProbe]::CaptureWindowColors($Popup, $List)
+        $hoverThumb = [QuickPasteProbe]::CountExactColor($hover.WindowNativePixels, $hover.WindowStride, $hover.WindowWidth, $hover.WindowHeight, $colors.ScrollBarThumbHover)
+        $hoverTrack = [QuickPasteProbe]::CountExactColor($hover.WindowNativePixels, $hover.WindowStride, $hover.WindowWidth, $hover.WindowHeight, $colors.ScrollBarTrack)
+        if ($normalThumb -lt 12 -or $normalTrack -lt 12 -or $hoverThumb -lt 12 -or $hoverTrack -lt 12) { throw 'Theme reload retained stale normal or hover scrollbar colors' }
+        Save-ColorProbeImage $Popup 'theme-live-reload'
+        $script:probeResults.Add([ordered]@{name='theme-live-reload'; processId=$ProcessId; popup=$Popup.ToInt64(); list=$List.ToInt64();
+            noOverrides=$true; theme='Selenized Dark'; beforeWriteUtc=$originalWrite; afterWriteUtc=$updatedWrite;
+            beforeBackground=$before; afterBackground=$after; expected=$colors; backgroundPixels=$backgroundPixels; minimumBackgroundPixels=$minimumBackgroundPixels;
+            listVisible=$listVisible; itemCount=$itemCount; countPerPage=$countPerPage; backgroundSampleRect=$sampleRect; backgroundSampleArea=$backgroundSampleArea;
+            backgroundPopup=$popupState; backgroundList=$listState; backgroundCaptureWidth=$unused.WindowWidth; backgroundCaptureHeight=$unused.WindowHeight; actualDpi=[QuickPasteProbe]::GetDpiForWindow($Popup);
+            normalThumbPixels=$normalThumb; normalTrackPixels=$normalTrack; hoverThumbPixels=$hoverThumb; hoverTrackPixels=$hoverTrack;
+            normalPointer=$normalPointer; hoverPointer=$hoverPointer; discovery=$discovery})
+    } finally {
+        [IO.File]::WriteAllBytes($themePath, $original)
+        [IO.File]::SetLastWriteTimeUtc($themePath, $originalWrite)
+        [QuickPasteProbe]::RestoreCursor($savedCursor)
+    }
+}
+
 
 function Open-ProbeGroupTree([IntPtr]$Popup, [int]$ProcessId) {
     $button = [QuickPasteProbe]::GetDlgItem($Popup, 0x205)
@@ -1180,9 +1430,16 @@ function Test-GroupPanel([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [int]$R
         $x = [math]::Max(0, $itemRect.Left - [int][math]::Floor(34 * $dpi / 96 + 0.5) - [int]($indent / 2))
         $y = [int](($itemRect.Top + $itemRect.Bottom) / 2)
         $point = [IntPtr](($y -shl 16) -bor ($x -band 0xFFFF))
-        [void][QuickPasteProbe]::SendMessage($tree, 0x201, 1, $point) # WM_LBUTTONDOWN in enlarged chevron target
-        [void][QuickPasteProbe]::SendMessage($tree, 0x202, 0, $point)
-        if (([QuickPasteProbe]::SendMessage($tree, 0x1127, $project, 0x20).ToInt32() -band 0x20) -eq 0) { throw 'Group chevron click did not expand' } # TVM_GETITEMSTATE
+        [QuickPasteProbe]::PostClick($tree, $x, $y)
+        $limit = [DateTime]::UtcNow.AddSeconds(2)
+        do {
+            # A synchronous query can run before the queued click; wait for the
+            # actual native expansion while the matching button-up is queued.
+            $expanded = ([QuickPasteProbe]::SendMessage($tree, 0x1127, $project, 0x20).ToInt32() -band 0x20) -ne 0
+            if ($expanded) { break }
+            if ([DateTime]::UtcNow -gt $limit) { throw 'Group chevron click did not expand' }
+            Start-Sleep -Milliseconds 40
+        } while ($true)
         $image = Save-ProbeImage $tree "groups-$Name-expanded" $(if ($radiusPixels -gt 0) { $actual } else { [IntPtr]::Zero })
         $borderChecked = 0
         try {
@@ -1303,7 +1560,7 @@ with sqlite3.connect(sys.argv[1]) as db:
             [uint32]$owner = 0
             [void][QuickPasteProbe]::GetWindowThreadProcessId($wnd, [ref]$owner)
             $list = [QuickPasteProbe]::GetDlgItem($wnd, 0x201)
-            $count = [QuickPasteProbe]::SendMessage($list, 0x1004, 0, 0).ToInt32() # LVM_GETITEMCOUNT
+            $count = if ($list -ne [IntPtr]::Zero) { [QuickPasteProbe]::SendMessage($list, 0x1004, 0, 0).ToInt32() } else { 0 } # LVM_GETITEMCOUNT
             if ($app.HasExited -or [DateTime]::UtcNow -gt $limit) { throw "Popup not ready for $Name, handle $wnd, count $count" }
         } until ($owner -eq $app.Id -and [QuickPasteProbe]::IsWindowVisible($wnd) -and $count -eq $(if ($Name -eq 'custom-colors') { 12 } else { 11 }))
         $initial = Get-ProbeRect $wnd
@@ -1322,6 +1579,7 @@ with sqlite3.connect(sys.argv[1]) as db:
             Start-Sleep -Milliseconds 300
         }
         if ($Name -in 'default', 'square', 'custom-font') { Test-GroupPanel $wnd $list $app.Id $Radius $Name }
+        if ($Name -eq 'colored-theme') { Test-LiveThemeReload $wnd $list $app.Id $exe $dir }
         if ($Name -eq 'custom-colors') {
             $colorFailures = [Collections.Generic.List[string]]::new()
             try { Test-ColorOverrides $wnd $list $settings }
@@ -1331,7 +1589,9 @@ with sqlite3.connect(sys.argv[1]) as db:
                 Write-Warning "Isolated color overrides failed; continuing the independent native editor and restart checks: $($_.Exception.Message)"
             }
             try {
-                Test-ColorEditing $wnd $list $app.Id $settings
+                Test-ColorEditing $wnd $list $app.Id $settings $exe $dir
+                Write-ColorProgress 'restart-exit' '' ([ordered]@{processId=$app.Id; popup=$wnd.ToInt64(); list=$list.ToInt64()})
+                $previousProcessId = $app.Id
                 Invoke-ProbeCommand $exe '/Exit' $dir
                 if (!$app.WaitForExit(5000)) { throw 'The isolated app did not exit before checking saved color persistence' }
                 $app = Start-Process $exe -ArgumentList '/Disconnect' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
@@ -1348,10 +1608,21 @@ with sqlite3.connect(sys.argv[1]) as db:
                 do {
                     Start-Sleep -Milliseconds 100
                     $popups = @([QuickPasteProbe]::ProcessWindows($app.Id) | Where-Object { [QuickPasteProbe]::WindowClass($_) -in 'QPasteClass','QPasteResizeClass' })
-                    $ready = $popups.Count -eq 1 -and [QuickPasteProbe]::SendMessage([QuickPasteProbe]::GetDlgItem($popups[0], 0x201), 0x1004, 0, 0).ToInt32() -eq 12
+                    $ready = $false
+                    if ($popups.Count -eq 1) {
+                        $restartedList = [QuickPasteProbe]::GetDlgItem($popups[0], 0x201)
+                        [QuickPasteProbe]::RequireWindow($popups[0], $app.Id, 'locate restarted marker popup')
+                        [QuickPasteProbe]::RequireWindow($restartedList, $app.Id, 'locate restarted marker list')
+                        $ready = [QuickPasteProbe]::SendMessageBounded($restartedList, 0x1004, 0, 0, 'read restarted marker list count').ToInt32() -eq 12
+                    }
                     if ([DateTime]::UtcNow -gt $limit) { throw 'Restarted isolated popup did not appear' }
                 } until ($ready)
                 $wnd = $popups[0]; $list = [QuickPasteProbe]::GetDlgItem($wnd, 0x201)
+                $restartedColor = Get-ColorSetting $settings 'ClipPasted'
+                if ($restartedColor -ne 0xCD5B1A) { throw "Restarted isolated marker setting changed to $restartedColor" }
+                Write-ColorProgress 'restart-ready' '' ([ordered]@{previousProcessId=$previousProcessId; processId=$app.Id;
+                    popup=$wnd.ToInt64(); list=$list.ToInt64(); mainOwner=$mainOwner; colorRef=$restartedColor})
+                [QuickPasteProbe]::ActivateChecked($wnd, $app.Id)
                 Test-ColorStage $wnd $list 'restarted' @('ClipPasted')
             } catch {
                 $colorFailures.Add("editing-or-restart: $($_.Exception.Message)")
@@ -1421,7 +1692,7 @@ try {
     [void](Invoke-ProbeScenario 'caption-left' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=3'))
     [void](Invoke-ProbeScenario 'caption-top-native-scrollbar' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=4', 'UseModernScrollBar=0', 'ShowScrollBar=1'))
     [void](Invoke-ProbeScenario 'custom-font' 12 @('[DisplayFont6]', 'FaceName=Consolas', 'Height=-20', 'Weight=500', 'CharSet=1', 'Quality=5'))
-    [void](Invoke-ProbeScenario 'colored-theme' 12 @('Theme2=Selenized Dark'))
+    [void](Invoke-ProbeScenario 'colored-theme' 12 @('Theme2=Selenized Dark', 'ShowScrollBar=1'))
     $colorOptions = @('ShowScrollBar=1', 'ShowIfClipWasPasted=1', 'FindAsYouType=1')
     foreach ($role in $script:uiColorRgb.Keys) {
         $rgb = $script:uiColorRgb[$role]

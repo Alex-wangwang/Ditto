@@ -169,8 +169,13 @@ void CModernScrollBar::UpdateScrollBar(bool redraw)
 		UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | (redraw ? 0 : SWP_NOREDRAW);
 		if (visibilityChanged)
 			flags |= visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW;
-		SetWindowPos(NULL, scrollRect.left, scrollRect.top, max(0, scrollRect.Width()),
-			max(0, scrollRect.Height()), flags);
+		if (SetWindowPos(NULL, scrollRect.left, scrollRect.top, max(0, scrollRect.Width()),
+			max(0, scrollRect.Height()), flags))
+		{
+			// Hover changes the overlay bounds outside the parent layout pass.
+			// Refresh its clipping before the next hit test or paint.
+			m_pParentWnd->SendMessage(NM_UPDATE_SCROLLBAR_REGION, reinterpret_cast<WPARAM>(m_hWnd), 0);
+		}
 	}
 	if (redraw && visible)
 		Invalidate(FALSE);
