@@ -1340,7 +1340,7 @@ function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId,
         $result.fontReadMethod='EM_GETCHARFORMAT'
         $result.defaultFormat=[QuickPasteProbe]::ReadRichEditFormat($edit,$ProcessId,$false)
         $result.selectionFormat=[QuickPasteProbe]::ReadRichEditFormat($edit,$ProcessId,$true)
-        [uint32]$requiredMask=2822766607 # CFM_FACE|SIZE|WEIGHT|CHARSET and four style flags
+        [uint32]$requiredMask=3091202063 # CFM_FACE|SIZE|OFFSET|WEIGHT|CHARSET and four style flags
         $targetFontHeight=[int][math]::Floor(20*$dpi/96+0.5)
         $expectedTwips=[int][math]::Round($targetFontHeight*1440.0/$dpi,0,[MidpointRounding]::AwayFromZero)
         $expectedWeight=if ($listFont.Weight -ge 700) {700} else {400}
