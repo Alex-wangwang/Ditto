@@ -18,6 +18,73 @@
 #define TIMER_BUTTON_UP 3
 #define TIMER_AUTO_MAX		4
 
+// WM_PRINT supplies a shared DC without the normal child-window clipping.
+// Keep opaque footer backgrounds inside both their client rect and region.
+static int SavePreviewFooterPrintClip(HWND window, HDC dc)
+{
+	if (window == NULL || dc == NULL)
+		return 0;
+	const int saved = SaveDC(dc);
+	if (saved == 0)
+		return 0;
+
+	HRGN region = CreateRectRgn(0, 0, 0, 0);
+	if (region == NULL)
+	{
+		RestoreDC(dc, saved);
+		return 0;
+	}
+
+	RECT client;
+	bool valid = GetClientRect(window, &client) != FALSE;
+	if (valid)
+		valid = IntersectClipRect(dc, client.left, client.top, client.right, client.bottom) != ERROR;
+	if (valid && GetWindowRgn(window, region) != ERROR)
+	{
+		RECT bounds;
+		POINT origin;
+		origin.x = 0;
+		origin.y = 0;
+		valid = GetWindowRect(window, &bounds) != FALSE && ClientToScreen(window, &origin) != FALSE;
+		if (valid)
+		{
+			POINT offset;
+			offset.x = bounds.left - origin.x;
+			offset.y = bounds.top - origin.y;
+			valid = LPtoDP(dc, &offset, 1) != FALSE;
+			if (valid)
+				valid = OffsetRgn(region, offset.x, offset.y) != ERROR &&
+					ExtSelectClipRgn(dc, region, RGN_AND) != ERROR;
+		}
+	}
+	DeleteObject(region);
+	if (!valid)
+	{
+		RestoreDC(dc, saved);
+		return 0;
+	}
+	return saved;
+}
+
+LRESULT CPreviewFooterStatic::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
+{
+	if (message == WM_PRINT || message == WM_PRINTCLIENT)
+	{
+		HDC dc = reinterpret_cast<HDC>(wParam);
+		const int saved = SavePreviewFooterPrintClip(GetSafeHwnd(), dc);
+		if (saved == 0)
+			return 0;
+		struct RestorePrintDC
+		{
+			HDC dc;
+			int saved;
+			~RestorePrintDC() { ::RestoreDC(dc, saved); }
+		} restore{ dc, saved };
+		return CGroupStatic::WindowProc(message, wParam, lParam);
+	}
+	return CGroupStatic::WindowProc(message, wParam, lParam);
+}
+
 /////////////////////////////////////////////////////////////////////////////
 // CToolTipEx
 
@@ -130,8 +197,8 @@ BOOL CToolTipEx::Create(CWnd *pParentWnd)
 	m_optionsButton.SetToolTipText(theApp.m_Language.GetString(_T("DescriptionOptionsTooltip"), _T("Description Options")));
 	m_optionsButton.ShowWindow(SW_SHOW);
 
-	m_clipDataStatic.Create(_T("some text"), WS_CHILD | WS_VISIBLE | SS_SIMPLE, CRect(0, 0, 0, 0), this, 3);
-	m_folderPathStatic.Create(_T("some text"), WS_CHILD | WS_VISIBLE | SS_SIMPLE, CRect(0, 0, 0, 0), this, 4);
+	m_clipDataStatic.Create(_T("some text"), WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOPREFIX, CRect(0, 0, 0, 0), this, 3);
+	m_folderPathStatic.Create(_T("some text"), WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOPREFIX, CRect(0, 0, 0, 0), this, 4);
 
 	m_clipDataFont.CreateFont(-m_DittoWindow.m_dpi.Scale(11), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 3, 2, 1, 34, _T("Segoe UI"));
 

@@ -1299,6 +1299,34 @@ function Test-HoverPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [stri
     }
 }
 
+function Test-DescriptionFooterPixels($Sample, $WindowBounds, $FooterBounds, [int]$Dpi, [int]$Radius, [int]$Background) {
+    # SS_SIMPLE leaves the unused footer pixels untouched under WS_CLIPCHILDREN.
+    # Check the blank band below the metadata glyphs in the same saved desktop sample.
+    if ($Dpi -lt 96 -or $Dpi -gt 960 -or $Radius -lt 0 -or
+        $Sample.WindowWidth -ne $WindowBounds.Right-$WindowBounds.Left -or
+        $Sample.WindowHeight -ne $WindowBounds.Bottom-$WindowBounds.Top -or
+        $Radius -gt [math]::Min($Sample.WindowWidth,$Sample.WindowHeight)/2 -or
+        $FooterBounds.Left -lt $WindowBounds.Left -or $FooterBounds.Right -gt $WindowBounds.Right -or
+        $FooterBounds.Top -lt $WindowBounds.Top -or $FooterBounds.Right -le $FooterBounds.Left -or
+        $FooterBounds.Bottom -le $FooterBounds.Top) {
+        throw 'Invalid full-description footer sample or bounds'
+    }
+    [int]$inset = [math]::Max(2, [int][math]::Floor(2*$Dpi/96+0.5))
+    [int]$left = $FooterBounds.Left-$WindowBounds.Left
+    [int]$right = [math]::Min($FooterBounds.Right-$WindowBounds.Left, $Sample.WindowWidth-$Radius-$inset)
+    [int]$bottom = [math]::Min($FooterBounds.Bottom-$WindowBounds.Top, $Sample.WindowHeight-$inset)
+    [int]$top = $bottom-$inset
+    [int]$minimumTop = $FooterBounds.Top-$WindowBounds.Top+[int][math]::Floor(14*$Dpi/96+0.5)
+    if ($left -lt 0 -or $right -le $left -or $top -lt $minimumTop -or $top -lt 0 -or
+        $bottom -gt $Sample.WindowHeight -or $bottom -gt $FooterBounds.Bottom-$WindowBounds.Top) {
+        throw 'Invalid full-description footer blank-band geometry'
+    }
+    $band = [QuickPasteProbe+Rect]@{Left=$left;Top=$top;Right=$right;Bottom=$bottom}
+    [int]$area = ($right-$left)*($bottom-$top)
+    [int]$pixels = [QuickPasteProbe]::CountExactColorRect($Sample.WindowNativePixels,$Sample.WindowStride,$Sample.WindowWidth,$Sample.WindowHeight,$band,$Background)
+    return [ordered]@{band=$band;bandArea=$area;backgroundPixels=$pixels;mismatchedPixels=($area-$pixels)}
+}
+
 function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [hashtable]$Spec) {
     Save-PreviewCheckpoint 'description-started'
     $result = [ordered]@{kind='description';name='preview-description';passed=$false;processId=$ProcessId;configuration=$Spec;error=$null}
@@ -1322,12 +1350,29 @@ function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId,
         $edit = [IntPtr]$candidates[0].edit
         $result.window=$dialog.ToInt64();$result.edit=$edit.ToInt64()
         $result.editClass=[QuickPasteProbe]::WindowClass($edit)
+        $footer = [QuickPasteProbe]::GetDlgItem($dialog,3)
+        [QuickPasteProbe]::RequireWindow($footer,$ProcessId,'inspect full-description metadata footer')
+        $footerClass = [QuickPasteProbe]::WindowClass($footer)
+        $footerStyle = [QuickPasteProbe]::GetWindowStyle($footer,-16)
+        if ([QuickPasteProbe]::GetParent($footer) -ne $dialog -or $footerClass -cne 'Static' -or
+            [QuickPasteProbe]::GetDlgCtrlID($footer) -ne 3 -or ($footerStyle -band 0x1F) -ne 12 -or ($footerStyle -band 0x80) -eq 0) {
+            throw 'Full-description metadata footer must be a direct opaque, single-line Static child'
+        }
+        $footerBounds = Get-ProbeRect $footer
+        $result.footer = [ordered]@{window=$footer.ToInt64();parent=$dialog.ToInt64();processId=$ProcessId;id=3;class=$footerClass;style=$footerStyle;bounds=$footerBounds;background=$Spec.background}
         $result.openWindows=@([QuickPasteProbe]::VisibleWindowStates($ProcessId))
         $bounds = Get-ProbeRect $dialog
         $editBounds = Get-ProbeRect $edit
         $dpi = [QuickPasteProbe]::GetDpiForWindow($dialog)
         $listDpi = [QuickPasteProbe]::GetDpiForWindow($List)
         $result.bounds=$bounds;$result.editBounds=$editBounds;$result.actualDpi=$dpi;$result.listDpi=$listDpi
+        [int]$expectedFooterLeft = $editBounds.Left+[int][math]::Floor(19*$dpi/96+0.5)
+        [int]$expectedFooterTop = $editBounds.Bottom+[int][math]::Floor(4*$dpi/96+0.5)
+        [int]$expectedFooterBottom = $expectedFooterTop+[int][math]::Floor(20*$dpi/96+0.5)
+        if ($footerBounds.Left -ne $expectedFooterLeft -or $footerBounds.Right -ne $editBounds.Right -or
+            $footerBounds.Top -ne $expectedFooterTop -or $footerBounds.Bottom -ne $expectedFooterBottom) {
+            throw 'Full-description footer geometry does not follow the actual edit layout'
+        }
         $text = [QuickPasteProbe]::ReadTextBounded($edit,'read full-description synthetic plain text')
         $expectedText = "Preview Alpha 第一条`r`nAlpha body 唯一内容 A"
         if ($text -cne $expectedText) { throw 'Full description does not match the Unicode data fixture' }
@@ -1380,6 +1425,10 @@ function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId,
         $afterBounds=Get-ProbeRect $dialog
         $afterEditBounds=Get-ProbeRect $edit
         if (($afterBounds | ConvertTo-Json -Compress) -cne ($bounds | ConvertTo-Json -Compress) -or ($afterEditBounds | ConvertTo-Json -Compress) -cne ($editBounds | ConvertTo-Json -Compress) -or [QuickPasteProbe]::ReadTextBounded($edit,'confirm description text stayed stable during capture') -cne $text) { throw 'Full description changed during its pixel capture' }
+        if (((Get-ProbeRect $footer) | ConvertTo-Json -Compress) -cne ($footerBounds | ConvertTo-Json -Compress)) { throw 'Full-description footer moved during its pixel capture' }
+        $footerPixels = Test-DescriptionFooterPixels $sample $bounds $footerBounds $dpi $radius $Spec.background
+        foreach ($field in 'band','bandArea','backgroundPixels','mismatchedPixels') { $result.footer[$field]=$footerPixels[$field] }
+        if ($result.footer.mismatchedPixels -ne 0) { throw "Full-description footer contains $($result.footer.mismatchedPixels) unpainted blank-band pixels" }
         Save-PreviewSample $sample 'preview-description'
         $result.window=$dialog.ToInt64();$result.edit=$edit.ToInt64();$result.text=$text;$result.expectedText=$expectedText
         $result.actualDpi=$dpi;$result.bounds=$bounds;$result.width=$width;$result.height=$height

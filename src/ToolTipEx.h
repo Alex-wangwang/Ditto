@@ -10,6 +10,13 @@
 #include "SnapWindow.h"
 #include "SimpleBrowser.h"
 
+// These two opaque labels must also honor their window regions when printed.
+class CPreviewFooterStatic : public CGroupStatic
+{
+protected:
+	LRESULT WindowProc(UINT message, WPARAM wParam, LPARAM lParam) override;
+};
+
 class CToolTipEx : public CWnd
 {
 // Construction
@@ -90,8 +97,8 @@ protected:
 	CScrollBar m_hScroll;
 	CDittoWindow m_DittoWindow;
 	CImageViewer m_imageViewer;
-	CGroupStatic m_clipDataStatic;
-	CGroupStatic m_folderPathStatic;
+	CPreviewFooterStatic m_clipDataStatic;
+	CPreviewFooterStatic m_folderPathStatic;
 	CString m_clipData;
 	CString m_originalClipData;
 	CFont m_clipDataFont;
