@@ -1436,8 +1436,8 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
 	if (m_hoverRow < 0 || m_hoverRow >= GetItemCount())
 		return FALSE;
 
-	const int dpi = m_windowDpi != NULL ? m_windowDpi->GetDPI() : 96;
-	m_hoverTip.ApplyAppearance(&m_Font, dpi);
+	// The native control may request text while measuring or painting. Keep
+	// appearance changes in the explicit refresh/DPI paths, outside this callback.
 	GetToolTipText(m_hoverRow, strTipText);
 
 	//Replace the tabs with spaces, the tooltip didn't like the \t s

@@ -735,7 +735,11 @@ BOOL CToolTipEx::SetLogFont(LPLOGFONT lpLogFont, BOOL bRedraw /*=TRUE*/)
     m_Font.CreateFontIndirect(&LogFont);
 
 	if (::IsWindow(m_RichEdit.GetSafeHwnd()) && m_richEditIsPlainText)
+	{
 		m_RichEdit.SetFont(&m_Font, bRedraw);
+		// WM_SETFONT resets RichEdit character colors to automatic.
+		m_plainTextColor = CLR_INVALID;
+	}
 	if (bRedraw && ::IsWindow(GetSafeHwnd()))
 		RefreshAppearance();
 
@@ -1036,14 +1040,17 @@ void CToolTipEx::HighlightSearchText()
 	ft.chrg.cpMin = 0;
 	ft.chrg.cpMax = -1;
 
-	CHARFORMAT cf;
+	CHARFORMAT cf = {};
 
 	cf.cbSize = sizeof(cf);
 	cf.dwMask = CFM_COLOR;
-	cf.dwEffects = CFE_BOLD | ~CFE_AUTOCOLOR;
 	cf.crTextColor = RGB(255, 0, 0);
 
-	m_RichEdit.SetRedraw(0);
+	// WM_SETREDRAW(TRUE) adds WS_VISIBLE even to a hidden control. A theme
+	// refresh must not reveal the text view over an HTML or image view.
+	const bool redraw = m_RichEdit.IsWindowVisible() != FALSE;
+	if (redraw)
+		m_RichEdit.SetRedraw(FALSE);
 	auto mask = m_RichEdit.GetEventMask();
 	m_RichEdit.SetEventMask(0);
 
@@ -1065,8 +1072,12 @@ void CToolTipEx::HighlightSearchText()
 
 	m_RichEdit.SetSel(0, 0);
 	m_RichEdit.SetEventMask(mask);
-	m_RichEdit.SetRedraw(1);
-	m_RichEdit.UpdateWindow();
+	if (redraw)
+	{
+		m_RichEdit.SetRedraw(TRUE);
+		m_RichEdit.Invalidate(FALSE);
+		m_RichEdit.UpdateWindow();
+	}
 }
 
 void CToolTipEx::DoSearch()
@@ -1626,7 +1637,10 @@ LRESULT CToolTipEx::OnDpiChanged(WPARAM wParam, LPARAM lParam)
 	m_Font.CreateFontIndirect(&lf);
 
 	if (m_richEditIsPlainText)
+	{
 		m_RichEdit.SetFont(&m_Font);
+		m_plainTextColor = CLR_INVALID;
+	}
 
 	RefreshAppearance();
 

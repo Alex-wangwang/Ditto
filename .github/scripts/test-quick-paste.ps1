@@ -1018,8 +1018,14 @@ function Save-PreviewCheckpoint([string]$Stage) {
     $allPassed = $script:previewChecks.Count -eq 7 -and @($script:previewChecks | Where-Object { !$_.passed }).Count -eq 0
     [ordered]@{schemaVersion=1; environment='Disposable GitHub-hosted Windows only'; lastStage=$Stage;
         completed=($Stage -eq 'completed' -and $allPassed -and $script:previewFailures.Count -eq 0);
-        failures=@($script:previewFailures.ToArray()); checks=@($script:previewChecks.ToArray())} |
+        failures=@($script:previewFailures.ToArray()); failureDetails=@($script:previewFailureDetails.ToArray()); checks=@($script:previewChecks.ToArray())} |
         ConvertTo-Json -Depth 14 | Set-Content -LiteralPath 'checks/preview-checks.json' -Encoding utf8
+}
+
+function Get-PreviewFailureDetail([Management.Automation.ErrorRecord]$Failure) {
+    return [ordered]@{message=$Failure.Exception.Message;exception=$Failure.Exception.ToString();
+        scriptStackTrace=$Failure.ScriptStackTrace;positionMessage=$Failure.InvocationInfo.PositionMessage;
+        fullyQualifiedErrorId=$Failure.FullyQualifiedErrorId}
 }
 
 function Save-PreviewSample($Sample, [string]$Name) {
@@ -1035,14 +1041,15 @@ function Save-PreviewSample($Sample, [string]$Name) {
 function Save-PreviewJointDesktop([IntPtr[]]$Windows, [int]$ProcessId, [string]$Name) {
     # Include the actual visible parent pixels behind the modal dialog. WM_PRINT
     # of the advanced dialog alone cannot reveal a layered dimmer or its frame.
+    if ($Windows.Count -eq 0) { throw 'Expected at least one isolated modal window to capture' }
     $rectangles = @(foreach ($window in $Windows) {
         [QuickPasteProbe]::RequireWindow($window, $ProcessId, 'capture isolated modal pair')
         Get-ProbeRect $window
     })
-    $left = ($rectangles.Left | Measure-Object -Minimum).Minimum
-    $top = ($rectangles.Top | Measure-Object -Minimum).Minimum
-    $right = ($rectangles.Right | Measure-Object -Maximum).Maximum
-    $bottom = ($rectangles.Bottom | Measure-Object -Maximum).Maximum
+    [int]$left = ($rectangles.Left | Measure-Object -Minimum).Minimum
+    [int]$top = ($rectangles.Top | Measure-Object -Minimum).Minimum
+    [int]$right = ($rectangles.Right | Measure-Object -Maximum).Maximum
+    [int]$bottom = ($rectangles.Bottom | Measure-Object -Maximum).Maximum
     $work = [QuickPasteProbe]::GetDragWorkArea()
     if ($left -lt $work.Left -or $top -lt $work.Top -or $right -gt $work.Right -or $bottom -gt $work.Bottom) { throw 'Isolated modal screenshot extends outside the real work area' }
     $image = [Drawing.Bitmap]::new([int]($right-$left), [int]($bottom-$top), [Drawing.Imaging.PixelFormat]::Format24bppRgb)
@@ -1078,6 +1085,47 @@ function Wait-HoverPreview([int]$ProcessId, [string]$Prefix, [int]$DatabaseId) {
     } while ($true)
 }
 
+function Wait-PreviewPixels([IntPtr]$Tip, [int]$ProcessId, [int]$Radius, [int]$Dpi, [hashtable]$Spec, $BodyRoi = $null) {
+    # Native tips can be visible before their fade-in has painted the text/frame.
+    # Keep the pixel thresholds and require two identical complete desktop samples.
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $previousHash = $null
+    $evidence = [ordered]@{attempts=0;waitMs=0;stableCaptures=0;firstPixels=$null;lastPixels=$null;firstSha256=$null;finalSha256=$null;passed=$false}
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        do {
+            [QuickPasteProbe]::RequireWindow($Tip,$ProcessId,'wait for visible preview painting')
+            $sample = [QuickPasteProbe]::CaptureWindowColors($Tip,$Tip)
+            if ($null -eq $BodyRoi) {
+                $pixels = [QuickPasteProbe]::MeasurePreviewPixels($sample,$Radius,[math]::Max(1,[int][math]::Floor($Dpi/96+0.5)),$Spec.background,$Spec.foreground,$Spec.border)
+                $valid = $pixels.BackgroundPixels -ge [math]::Max(50,[int]($pixels.RegionPixels/4)) -and $pixels.TextPixels -ge 8 -and $pixels.BorderPixels -ge 20 -and $pixels.BorderMismatches -eq 0
+            } else {
+                $area = ($BodyRoi.Right-$BodyRoi.Left)*($BodyRoi.Bottom-$BodyRoi.Top)
+                $pixels = [ordered]@{BackgroundPixels=([QuickPasteProbe]::CountExactColorRect($sample.WindowNativePixels,$sample.WindowStride,$sample.WindowWidth,$sample.WindowHeight,$BodyRoi,$Spec.background));
+                    TextPixels=([QuickPasteProbe]::CountExactColorRect($sample.WindowNativePixels,$sample.WindowStride,$sample.WindowWidth,$sample.WindowHeight,$BodyRoi,$Spec.foreground));BorderPixels=0;BorderMismatches=0;RegionPixels=$area}
+                $valid = $area -ge 1000 -and $pixels.BackgroundPixels -ge [int]($area/2) -and $pixels.TextPixels -ge 8
+            }
+            $hash = [BitConverter]::ToString($sha.ComputeHash($sample.WindowNativePixels)).Replace('-','').ToLowerInvariant()
+            $evidence.attempts++
+            $evidence.lastPixels=[ordered]@{BackgroundPixels=$pixels.BackgroundPixels;TextPixels=$pixels.TextPixels;BorderPixels=$pixels.BorderPixels;BorderMismatches=$pixels.BorderMismatches;RegionPixels=$pixels.RegionPixels}
+            if ($evidence.attempts -eq 1) { $evidence.firstPixels=$evidence.lastPixels;$evidence.firstSha256=$hash }
+            if ($valid) {
+                $evidence.stableCaptures = if ($previousHash -ceq $hash) { $evidence.stableCaptures+1 } else { 1 }
+                $previousHash=$hash
+            } else { $evidence.stableCaptures=0;$previousHash=$null }
+            $evidence.waitMs=$watch.ElapsedMilliseconds
+            $evidence.finalSha256=$hash
+            if ($evidence.stableCaptures -ge 2) { $evidence.passed=$true;return @{sample=$sample;pixels=$pixels;evidence=$evidence} }
+            if ($watch.ElapsedMilliseconds -ge 4000) {
+                $failure=[InvalidOperationException]::new("Preview did not finish painting with stable configured pixels: $($evidence | ConvertTo-Json -Depth 6 -Compress)")
+                $failure.Data['previewPaint']=$evidence
+                throw $failure
+            }
+            Start-Sleep -Milliseconds 60
+        } while ($true)
+    } finally { $sha.Dispose();$watch.Stop() }
+}
+
 function Test-HoverPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [string]$Name, [hashtable]$Spec) {
     Save-PreviewCheckpoint "$Name-started"
     $result = [ordered]@{kind='hover'; name=$Name; passed=$false; processId=$ProcessId; configuration=$Spec; rows=@(); error=$null}
@@ -1109,7 +1157,8 @@ function Test-HoverPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [stri
             foreach ($field in $fontFields) { if ($font.$field -cne $listFont.$field) { throw "Hover font differs from list in $field" } }
             $dpi = [QuickPasteProbe]::GetDpiForWindow($tip)
             $rect = Get-ProbeRect $tip
-            $width, $height = $rect.Right-$rect.Left, $rect.Bottom-$rect.Top
+            [int]$width = $rect.Right-$rect.Left
+            [int]$height = $rect.Bottom-$rect.Top
             $radius = [math]::Min([int][math]::Floor($Spec.resolvedRadius*$dpi/96+0.5), [int][math]::Floor([math]::Min($width,$height)/2))
             $actual = [QuickPasteProbe]::CreateRectRgn(0,0,0,0)
             $expected = [QuickPasteProbe]::CreateRoundRectRgn(0,0,$width+1,$height+1,2*$radius,2*$radius)
@@ -1121,11 +1170,9 @@ function Test-HoverPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [stri
             $background = [QuickPasteProbe]::SendMessageBounded($tip,0x416,0,0,'read native preview background').ToInt32()
             $foreground = [QuickPasteProbe]::SendMessageBounded($tip,0x417,0,0,'read native preview foreground').ToInt32()
             if ($background -ne $Spec.background -or $foreground -ne $Spec.foreground) { throw 'Native hover preview colors do not match the configured values' }
-            $sample = [QuickPasteProbe]::CaptureWindowColors($tip,$tip)
-            $pixels = [QuickPasteProbe]::MeasurePreviewPixels($sample,$radius,[math]::Max(1,[int][math]::Floor($dpi/96+0.5)),$Spec.background,$Spec.foreground,$Spec.border)
-            if ($pixels.BackgroundPixels -lt [math]::Max(50,[int]($pixels.RegionPixels/4)) -or $pixels.TextPixels -lt 8 -or $pixels.BorderPixels -lt 20 -or $pixels.BorderMismatches -ne 0) {
-                throw "Hover preview pixels failed: $($pixels | ConvertTo-Json -Compress)"
-            }
+            $paint = Wait-PreviewPixels $tip $ProcessId $radius $dpi $Spec
+            $sample = $paint.sample
+            $pixels = $paint.pixels
             $after = [QuickPasteProbe]::ReadTextBounded($tip,'confirm hover text stayed stable during capture')
             $afterRect = Get-ProbeRect $tip
             if ($after -cne $shown.text -or ($afterRect | ConvertTo-Json -Compress) -cne ($rect | ConvertTo-Json -Compress)) { throw 'Hover preview changed during its pixel capture' }
@@ -1135,7 +1182,7 @@ function Test-HoverPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [stri
             $row = [ordered]@{fixtureId=$fixture.id; expectedPrefix=$fixture.prefix; text=$after; textSha256=$hash;
                 pointer=$pointer; fixtureRowRect=$fixtureRowRect; window=$tip.ToInt64(); owner=$owner.ToInt64(); font=$font; fontFieldsMatched=$fontFields.Count;
                 actualDpi=$dpi; bounds=$rect; width=$width;height=$height;logicalRadius=$Spec.resolvedRadius;radiusPixels=$radius;
-                regionType=$regionType;regionMatched=$regionMatches;background=$background;foreground=$foreground;border=$Spec.border;pixels=$pixels;stableCapture=$true}
+                regionType=$regionType;regionMatched=$regionMatches;background=$background;foreground=$foreground;border=$Spec.border;pixels=$pixels;paintWait=$paint.evidence;stableCapture=$true}
             $result.rows += $row
             if ($fixture.id -eq 2) { Save-PreviewSample $sample $Name; $result.file="$Name.png" }
         }
@@ -1152,16 +1199,18 @@ function Test-HoverPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [stri
         $result.passed=$true
     } catch {
         $result.error=$_.Exception.ToString()
-        $result.failureWindows=@([QuickPasteProbe]::VisibleWindowStates($ProcessId))
+        $result.errorDetails=Get-PreviewFailureDetail $_
+        if ($_.Exception.Data.Contains('previewPaint')) { $result.paintWait=$_.Exception.Data['previewPaint'] }
         try {
+            $result.failureWindows=@([QuickPasteProbe]::VisibleWindowStates($ProcessId))
             $tips=@(Get-PreviewWindows $ProcessId)
             if ($tips.Count -eq 1) { Save-PreviewSample ([QuickPasteProbe]::CaptureWindowColors($tips[0],$tips[0])) $Name }
-        } catch { $result.diagnosticError=$_.Exception.Message }
+        } catch { $result.diagnosticError=$_.Exception.Message;$result.diagnosticErrorDetails=Get-PreviewFailureDetail $_ }
         throw
     }
     finally {
         try { [QuickPasteProbe]::RestoreCursor($savedCursor);$result.cursorAfterRestore=[QuickPasteProbe]::ReadCursor() }
-        catch { $result.passed=$false;$result.cursorRestoreError=$_.Exception.ToString();throw }
+        catch { $result.passed=$false;$result.cursorRestoreError=$_.Exception.ToString();$result.cursorRestoreErrorDetails=Get-PreviewFailureDetail $_;throw }
         finally {
             $script:previewChecks.Add($result)
             Save-PreviewCheckpoint "$Name-finished"
@@ -1188,7 +1237,8 @@ function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId,
             if ([DateTime]::UtcNow -gt $limit) { throw 'Pure-text full description did not open' }
             Start-Sleep -Milliseconds 60
         } while ($true)
-        $dialog,$edit = [IntPtr]$candidates[0].window,[IntPtr]$candidates[0].edit
+        $dialog = [IntPtr]$candidates[0].window
+        $edit = [IntPtr]$candidates[0].edit
         $text = [QuickPasteProbe]::ReadTextBounded($edit,'read full-description synthetic plain text')
         $expectedText = "Preview Alpha 第一条`r`nAlpha body 唯一内容 A"
         if ($text -cne $expectedText) { throw 'Full description does not match the Unicode data fixture' }
@@ -1199,7 +1249,8 @@ function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId,
         $bounds = Get-ProbeRect $dialog
         $editBounds = Get-ProbeRect $edit
         $dpi = [QuickPasteProbe]::GetDpiForWindow($dialog)
-        $width,$height = $bounds.Right-$bounds.Left,$bounds.Bottom-$bounds.Top
+        [int]$width = $bounds.Right-$bounds.Left
+        [int]$height = $bounds.Bottom-$bounds.Top
         $radius = [math]::Min([int][math]::Floor($Spec.resolvedRadius*$dpi/96+0.5),[int][math]::Floor([math]::Min($width,$height)/2))
         $region = [QuickPasteProbe]::CreateRectRgn(0,0,0,0)
         $expected = [QuickPasteProbe]::CreateRoundRectRgn(0,0,$width+1,$height+1,2*$radius,2*$radius)
@@ -1208,12 +1259,15 @@ function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId,
             $regionMatched = $regionType -eq 3 -and [QuickPasteProbe]::EqualRgn($region,$expected)
             if (!$regionMatched) { throw 'Full description did not follow the configured preview radius' }
         } finally { [void][QuickPasteProbe]::DeleteObject($region);[void][QuickPasteProbe]::DeleteObject($expected) }
-        $sample = [QuickPasteProbe]::CaptureWindowColors($dialog,$edit)
         $roi = [QuickPasteProbe+Rect]@{Left=$editBounds.Left-$bounds.Left+3;Top=$editBounds.Top-$bounds.Top+3;Right=$editBounds.Right-$bounds.Left-20;Bottom=$editBounds.Bottom-$bounds.Top-20}
-        $backgroundPixels = [QuickPasteProbe]::CountExactColorRect($sample.WindowNativePixels,$sample.WindowStride,$width,$height,$roi,$Spec.background)
-        $textPixels = [QuickPasteProbe]::CountExactColorRect($sample.WindowNativePixels,$sample.WindowStride,$width,$height,$roi,$Spec.foreground)
+        $paint = Wait-PreviewPixels $dialog $ProcessId $radius $dpi $Spec $roi
+        $sample = $paint.sample
+        $backgroundPixels = $paint.pixels.BackgroundPixels
+        $textPixels = $paint.pixels.TextPixels
         $roiArea = ($roi.Right-$roi.Left)*($roi.Bottom-$roi.Top)
-        if ($roiArea -lt 1000 -or $backgroundPixels -lt [int]($roiArea/2) -or $textPixels -lt 8) { throw 'Pure-text description did not paint the expected background and foreground' }
+        $afterBounds=Get-ProbeRect $dialog
+        $afterEditBounds=Get-ProbeRect $edit
+        if (($afterBounds | ConvertTo-Json -Compress) -cne ($bounds | ConvertTo-Json -Compress) -or ($afterEditBounds | ConvertTo-Json -Compress) -cne ($editBounds | ConvertTo-Json -Compress) -or [QuickPasteProbe]::ReadTextBounded($edit,'confirm description text stayed stable during capture') -cne $text) { throw 'Full description changed during its pixel capture' }
         Save-PreviewSample $sample 'preview-description'
         $result.window=$dialog.ToInt64();$result.edit=$edit.ToInt64();$result.text=$text;$result.expectedText=$expectedText
         $result.font=$font;$result.listFont=$listFont;$result.fontFieldsMatched=$fontFields.Count
@@ -1222,8 +1276,9 @@ function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId,
         $result.logicalRadius=$Spec.resolvedRadius;$result.radiusPixels=$radius;$result.regionType=$regionType;$result.regionMatched=$regionMatched
         $result.bodyRoi=$roi;$result.bodyRoiArea=$roiArea;$result.backgroundPixels=$backgroundPixels;$result.textPixels=$textPixels
         $result.background=$Spec.background;$result.foreground=$Spec.foreground;$result.file='preview-description.png'
+        $result.paintWait=$paint.evidence
         $result.passed=$true
-    } catch { $result.error=$_.Exception.ToString(); throw }
+    } catch { $result.error=$_.Exception.ToString();$result.errorDetails=Get-PreviewFailureDetail $_;if ($_.Exception.Data.Contains('previewPaint')) { $result.paintWait=$_.Exception.Data['previewPaint'] };throw }
     finally {
         try {
             if ($dialog -ne [IntPtr]::Zero -and [QuickPasteProbe]::IsWindowVisible($dialog)) {
@@ -1231,7 +1286,7 @@ function Test-DescriptionPreview([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId,
                 Wait-ColorWindowClosed $dialog $ProcessId 'close isolated full description'
             }
             $result.closedAfterCheck=($dialog -eq [IntPtr]::Zero -or -not [QuickPasteProbe]::IsWindowVisible($dialog))
-        } catch { $result.passed=$false;$result.closeError=$_.Exception.ToString();throw }
+        } catch { $result.passed=$false;$result.closeError=$_.Exception.ToString();$result.closeErrorDetails=Get-PreviewFailureDetail $_;throw }
         finally {
             $script:previewChecks.Add($result)
             Save-PreviewCheckpoint 'description-finished'
@@ -1281,7 +1336,8 @@ function Test-AdvancedLocalization([IntPtr]$Popup, [int]$ProcessId) {
     try {
         Save-PreviewCheckpoint 'advanced-parent-modal'
         $dialogBounds = Get-ProbeRect $dialog
-        $dialogWidth,$dialogHeight = $dialogBounds.Right-$dialogBounds.Left,$dialogBounds.Bottom-$dialogBounds.Top
+        [int]$dialogWidth = $dialogBounds.Right-$dialogBounds.Left
+        [int]$dialogHeight = $dialogBounds.Bottom-$dialogBounds.Top
         $dialogX = [math]::Min($work.Left+120,$work.Right-$dialogWidth)
         $dialogY = [math]::Min($work.Top+80,$work.Bottom-$dialogHeight)
         if (-not [QuickPasteProbe]::MoveWindow($dialog,$dialogX,$dialogY,$dialogWidth,$dialogHeight,$true)) { throw 'Cannot reveal the isolated Options parent beside Advanced' }
@@ -1316,7 +1372,7 @@ function Test-AdvancedLocalization([IntPtr]$Popup, [int]$ProcessId) {
         $script:probeResults.Add([ordered]@{name='advanced-chinese'; actualDpi=[QuickPasteProbe]::GetDpiForWindow($dialog);
             title=(Get-ProbeText $dialog); translatedControls=3; searchTerms=@('Web search', '圆角', 'Pasted indicator', '已粘贴竖条');
             propertyRowsAndSearchSelection='Captured for visual inspection; not asserted through inaccessible MFC row internals'})
-    } catch { $modalResult.error=$_.Exception.ToString(); throw }
+    } catch { $modalResult.error=$_.Exception.ToString();$modalResult.errorDetails=Get-PreviewFailureDetail $_;throw }
     finally {
         [void][QuickPasteProbe]::PostMessage($dialog, 0x111, 2, 0) # Cancel without saving
         try {
@@ -1335,7 +1391,7 @@ function Test-AdvancedLocalization([IntPtr]$Popup, [int]$ProcessId) {
             if ($remainingDimmers.Count -ne 0) { throw 'Advanced left a layered dimmer after closing' }
             $modalResult.passed=($null -eq $modalResult.error)
         } catch {
-            if ($null -eq $modalResult.error) { $modalResult.error=$_.Exception.ToString() }
+            if ($null -eq $modalResult.error) { $modalResult.error=$_.Exception.ToString();$modalResult.errorDetails=Get-PreviewFailureDetail $_ }
             $script:previewFailures.Add('advanced-modal-restore: '+$_.Exception.Message)
             throw
         } finally {
@@ -2214,7 +2270,7 @@ function Invoke-ProbeScenario([string]$Name, [int]$Radius, [string[]]$Options) {
     catch {
         if ($Name -eq 'custom-colors') { Write-ColorProgress 'failed' $_.Exception.ToString() }
         $script:scenarioFailures.Add($Name)
-        $script:probeResults.Add([ordered]@{name="scenario-failed-$Name"; failure=$_.Exception.ToString()})
+        $script:probeResults.Add([ordered]@{name="scenario-failed-$Name"; failure=$_.Exception.ToString();failureDetails=(Get-PreviewFailureDetail $_)})
         Write-Warning "Isolated scenario $Name failed; continuing independent configurations: $($_.Exception.Message)"
         return $null
     } finally {
@@ -2240,6 +2296,7 @@ function Invoke-PreviewScenario([string]$Name, [int]$ConfiguredRadius, [int]$Res
     try { [void](Test-QuickPaste $Name 12 $settings $true $spec) }
     catch {
         $script:previewFailures.Add("${Name}: $($_.Exception.Message)")
+        $script:previewFailureDetails.Add([ordered]@{name=$Name;failure=(Get-PreviewFailureDetail $_)})
         $script:scenarioFailures.Add($Name)
         Save-PreviewCheckpoint "$Name-failed"
         Write-Warning "Isolated preview $Name failed; continuing independent configurations: $($_.Exception.Message)"
@@ -2250,6 +2307,7 @@ New-Item -ItemType Directory -Path checks -Force | Out-Null
 $script:scenarioFailures = [Collections.Generic.List[string]]::new()
 $script:previewChecks = [Collections.Generic.List[object]]::new()
 $script:previewFailures = [Collections.Generic.List[string]]::new()
+$script:previewFailureDetails = [Collections.Generic.List[object]]::new()
 $script:previewStage = 'not-started'
 Save-PreviewCheckpoint 'not-started'
 $script:resizeDesktopEnvironment = [ordered]@{setting='SPI_DRAGFULLWINDOWS'; original=$null; enabled=$null; restored=$null; persistedToProfile=$false; broadcast=$false}
