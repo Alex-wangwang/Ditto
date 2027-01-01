@@ -68,10 +68,44 @@ public static class QuickPasteProbe {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    public sealed class CursorSample {
+        public Point Requested, Actual; public long TargetWindow, HitWindow;
+    }
+    public static Point ReadCursor() {
+        Point point;
+        if (!GetCursorPos(out point)) throw new InvalidOperationException("Cannot read the isolated runner cursor");
+        return point;
+    }
+    public static Point CursorTarget(Rect bounds) {
+        if (bounds.Right <= bounds.Left || bounds.Bottom <= bounds.Top) throw new InvalidOperationException("Cannot target an empty control");
+        return new Point { X = bounds.Left + (bounds.Right - bounds.Left) / 2, Y = bounds.Top + (bounds.Bottom - bounds.Top) / 2 };
+    }
+    public static void RestoreCursor(Point point) {
+        if (!SetCursorPos(point.X, point.Y)) throw new InvalidOperationException("Cannot restore the isolated runner cursor");
+        Point actual = ReadCursor();
+        if (actual.X != point.X || actual.Y != point.Y) throw new InvalidOperationException("Restored isolated cursor was clamped or moved");
+    }
+    public static CursorSample MoveCursorToWindow(IntPtr window) {
+        Rect bounds;
+        if (!GetWindowRect(window, out bounds)) throw new InvalidOperationException("Cannot locate the isolated cursor target");
+        Point requested = CursorTarget(bounds);
+        if (!SetCursorPos(requested.X, requested.Y)) throw new InvalidOperationException("Cannot move to the isolated cursor target");
+        Thread.Sleep(80); // Let real WM_MOUSEMOVE/WM_MOUSELEAVE and hover layout finish.
+        Point actual = ReadCursor();
+        IntPtr hit = WindowFromPoint(actual);
+        if (actual.X != requested.X || actual.Y != requested.Y || hit != window)
+            throw new InvalidOperationException("Isolated cursor target mismatch: requested=" + requested.X + "," + requested.Y +
+                "; actual=" + actual.X + "," + actual.Y + "; target HWND=" + window + "; hit HWND=" + hit);
+        return new CursorSample { Requested = requested, Actual = actual, TargetWindow = window.ToInt64(), HitWindow = hit.ToInt64() };
+    }
+
     [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll", EntryPoint="SystemParametersInfoW", SetLastError=true)]
     static extern bool ReadSystemParameter(uint action, uint parameter, out int value, uint flags);
+    [DllImport("user32.dll", EntryPoint="SystemParametersInfoW", SetLastError=true)]
+    static extern bool ReadWorkArea(uint action, uint parameter, out Rect value, uint flags);
     [DllImport("user32.dll", EntryPoint="SystemParametersInfoW", SetLastError=true)]
     static extern bool WriteSystemParameter(uint action, uint parameter, IntPtr value, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
@@ -185,7 +219,7 @@ public static class QuickPasteProbe {
         public bool FullWindowDragging, EnteredBeforeMovement;
         public string InputError, CaptureError;
         public Point StartCursor;
-        public Rect Before, After; public DesktopFrame Baseline; public DesktopFrame[] Frames;
+        public Rect Before, After, DragWorkArea; public DesktopFrame Baseline; public DesktopFrame[] Frames;
         public DragInputStep[] InputSteps;
         public Dictionary<string, long> MessageDeltas = new Dictionary<string, long>();
     }
@@ -201,6 +235,23 @@ public static class QuickPasteProbe {
         // session changes, and the script restores its original value in finally.
         if (!WriteSystemParameter(0x25, enabled ? 1u : 0u, IntPtr.Zero, 0))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Cannot set SPI_SETDRAGFULLWINDOWS");
+    }
+    public static Rect GetDragWorkArea() {
+        Rect area;
+        if (!ReadWorkArea(0x30, 0, out area, 0))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Cannot read SPI_GETWORKAREA");
+        return area;
+    }
+    public static Rect FitDragBounds(Rect area) {
+        // Keep the entire 96px trajectory on all four sides inside the work
+        // area, with an 8px guard; SetCursorPos otherwise silently clamps it.
+        int width = Math.Min(420, area.Right - area.Left - 208);
+        int height = Math.Min(540, area.Bottom - area.Top - 208);
+        if (width < 300 || height < 270)
+            throw new InvalidOperationException("The isolated desktop work area is too small for a complete four-sided drag trajectory");
+        int left = area.Left + (area.Right - area.Left - width) / 2;
+        int top = area.Top + (area.Bottom - area.Top - height) / 2;
+        return new Rect { Left = left, Top = top, Right = left + width, Bottom = top + height };
     }
     public static int DragOffset(int step) {
         int phase = (step - 1) % 48 + 1;
@@ -341,8 +392,11 @@ public static class QuickPasteProbe {
     public static DragResult DragResizeDesktop(IntPtr window, IntPtr list, int hitTest) {
         SetForegroundWindow(window); Thread.Sleep(80);
         if (GetForegroundWindow() != window) throw new InvalidOperationException("The isolated test popup is not foreground; desktop samples would be invalid");
-        DragResult result = new DragResult { HitTest = hitTest, FullWindowDragging = GetFullWindowDragging() };
-        GetWindowRect(window, out result.Before);
+        DragResult result = new DragResult { HitTest = hitTest, FullWindowDragging = GetFullWindowDragging(), DragWorkArea = GetDragWorkArea() };
+        if (!GetWindowRect(window, out result.Before)) throw new InvalidOperationException("Cannot inspect the initial desktop drag bounds");
+        if (result.Before.Left - result.DragWorkArea.Left < 104 || result.Before.Top - result.DragWorkArea.Top < 104 ||
+            result.DragWorkArea.Right - result.Before.Right < 104 || result.DragWorkArea.Bottom - result.Before.Bottom < 104)
+            throw new InvalidOperationException("The desktop drag window lacks the required 104px work-area margin");
         Point start = ResizeHitPoint(window, hitTest), saved; GetCursorPos(out saved);
         Dictionary<string, long> before = new Dictionary<string, long>();
         foreach (string message in ProbeMessages) before[message] = GetProp(window, "Ditto.Probe." + message).ToInt64();
@@ -379,6 +433,9 @@ public static class QuickPasteProbe {
             // than slowing it gives the hosted desktop time for >=20 samples.
             for (int step = 1; step <= result.Cycles * result.StepsPerCycle; ++step) {
                 int offset = DragOffset(step), x = start.X + dx * offset, y = start.Y + dy * offset;
+                if (x < result.DragWorkArea.Left || x >= result.DragWorkArea.Right ||
+                    y < result.DragWorkArea.Top || y >= result.DragWorkArea.Bottom)
+                    throw new InvalidOperationException("Requested drag cursor is outside the actual desktop work area");
                 if (!SetCursorPos(x, y)) throw new InvalidOperationException("Cannot move the isolated runner mouse");
                 Thread.Sleep(result.StepDelayMs);
                 Point actual; Rect bounds;
@@ -387,6 +444,8 @@ public static class QuickPasteProbe {
                     RequestedX = x, RequestedY = y, ActualX = actual.X, ActualY = actual.Y,
                     LeftButtonDown = (GetAsyncKeyState(1) & 0x8000) != 0, ElapsedMs = clock.ElapsedMilliseconds,
                     WindowWidth = bounds.Right - bounds.Left, WindowHeight = bounds.Bottom - bounds.Top });
+                if (actual.X != x || actual.Y != y)
+                    throw new InvalidOperationException("Actual drag cursor was clamped or moved: requested " + x + "," + y + "; actual " + actual.X + "," + actual.Y);
             }
         } catch (Exception exception) {
             result.InputError = exception.ToString();
@@ -749,9 +808,11 @@ function Save-DesktopContactSheet($Drag, [string]$Name) {
 }
 
 function Test-DesktopResize([IntPtr]$Window, [IntPtr]$List, [string]$Name) {
+    $dragWorkArea = [QuickPasteProbe]::GetDragWorkArea()
+    $dragBounds = [QuickPasteProbe]::FitDragBounds($dragWorkArea)
     foreach ($target in @(@(10,'left'), @(11,'right'), @(12,'top'), @(15,'bottom'),
         @(13,'top-left'), @(14,'top-right'), @(16,'bottom-left'), @(17,'bottom-right'))) {
-        if (-not [QuickPasteProbe]::MoveWindow($Window, 180, 120, 420, 540, $true)) { throw 'Cannot position the isolated desktop drag test' }
+        if (-not [QuickPasteProbe]::MoveWindow($Window, $dragBounds.Left, $dragBounds.Top, ($dragBounds.Right - $dragBounds.Left), ($dragBounds.Bottom - $dragBounds.Top), $true)) { throw 'Cannot position the isolated desktop drag test' }
         Start-Sleep -Milliseconds 100
         $captureName = "desktop-drag-$Name-$($target[1])"
         try { $drag = [QuickPasteProbe]::DragResizeDesktop($Window, $List, $target[0]) }
@@ -775,7 +836,8 @@ function Test-DesktopResize([IntPtr]$Window, [IntPtr]$List, [string]$Name) {
             messages=$drag.MessageDeltas; frames=$frames; contactSheet="$captureName.png";
             fullWindowDragging=$drag.FullWindowDragging; enteredBeforeMovement=$drag.EnteredBeforeMovement;
             mouseCycles=$drag.Cycles; mouseStepsPerCycle=$drag.StepsPerCycle; requestedMouseStepMs=$drag.StepDelayMs;
-            startCursor=$drag.StartCursor; inputSteps=$drag.InputSteps; inputError=$drag.InputError; captureError=$drag.CaptureError;
+            startCursor=$drag.StartCursor; before=$drag.Before; after=$drag.After; dragWorkArea=$drag.DragWorkArea; requestedPointerMargin=104;
+            inputSteps=$drag.InputSteps; inputError=$drag.InputError; captureError=$drag.CaptureError;
             coverage='3 cycles of 48 real mouse steps at 4px/20ms, each expanding 96px then returning with the button held. Whole-window contact sheets and NC/bottom edge activity accompany list blank checks. Samples cannot exclude sub-sample flashes or validate a physical display, high DPI, or another machine.'})
         if (!$drag.FullWindowDragging -or !$drag.EnteredBeforeMovement -or $drag.InputError -or $drag.CaptureError -or $drag.InputSteps.Length -ne 144) {
             throw "Real live-drag input or sampling failed for $captureName; inspect the retained input trace and errors"
@@ -794,12 +856,14 @@ function Test-DesktopResize([IntPtr]$Window, [IntPtr]$List, [string]$Name) {
     }
 }
 
-function Write-ColorProgress([string]$Stage, [string]$Failure = '') {
+function Write-ColorProgress([string]$Stage, [string]$Failure = '', [object]$Details = $null) {
     Write-Host "Isolated color check: $Stage"
     if ($null -eq $script:colorProgress) { $script:colorProgress = [Collections.Generic.List[object]]::new() }
-    $script:colorProgress.Add([ordered]@{stage=$Stage; utc=[DateTime]::UtcNow.ToString('o')})
+    $entry = [ordered]@{stage=$Stage; utc=[DateTime]::UtcNow.ToString('o')}
+    if ($null -ne $Details) { $entry.details = $Details }
+    $script:colorProgress.Add($entry)
     [ordered]@{completed=($Stage -eq 'completed'); lastStage=$Stage; error=$(if ($Failure) { $Failure } else { $null }); stages=@($script:colorProgress.ToArray())} |
-        ConvertTo-Json -Depth 5 | Set-Content -LiteralPath 'checks/colors-progress.json' -Encoding utf8
+        ConvertTo-Json -Depth 8 | Set-Content -LiteralPath 'checks/colors-progress.json' -Encoding utf8
 }
 
 function Save-ColorProbeImage([IntPtr]$Window, [string]$Name) {
@@ -841,6 +905,32 @@ function Test-ColorStage([IntPtr]$Window, [IntPtr]$List, [string]$Stage, [string
     if ($Stage -eq 'restarted') { Write-ColorProgress 'completed' }
 }
 
+function Wait-ColorListCount([IntPtr]$Window, [IntPtr]$List, [string]$Query, [int]$Expected, [string]$Stage) {
+    $limit = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        Start-Sleep -Milliseconds 100
+        $actual = [QuickPasteProbe]::SendMessageBounded($List, 0x1004, 0, 0, 'read synthetic color search count').ToInt32()
+        if ($actual -eq $Expected) {
+            Write-ColorProgress "$Stage-ready" '' ([ordered]@{query=$Query; expectedCount=$Expected; actualCount=$actual})
+            return
+        }
+    } while ([DateTime]::UtcNow -lt $limit)
+    Write-ColorProgress "$Stage-timeout" '' ([ordered]@{query=$Query; expectedCount=$Expected; actualCount=$actual})
+    try { Save-ColorProbeImage $Window "colors-$Stage-timeout" }
+    catch { Write-Warning "Could not retain the isolated search timeout screenshot: $($_.Exception.Message)" }
+    throw "Custom-color search '$Query' expected $Expected rows but observed $actual after 8 seconds"
+}
+
+function Get-ColorEditorState([int]$ProcessId, [IntPtr]$Grid = [IntPtr]::Zero) {
+    $windows = @([QuickPasteProbe]::ProcessWindows($ProcessId) | ForEach-Object {
+        [ordered]@{handle=$_.ToInt64(); class=[QuickPasteProbe]::WindowClass($_); title=(Get-ProbeText $_)}
+    })
+    $children = @(for ($child = [QuickPasteProbe]::GetWindow($Grid, 5); $Grid -ne [IntPtr]::Zero -and $child -ne [IntPtr]::Zero; $child = [QuickPasteProbe]::GetWindow($child, 2)) {
+        [ordered]@{handle=$child.ToInt64(); class=[QuickPasteProbe]::WindowClass($child); id=[QuickPasteProbe]::GetDlgCtrlID($child); visible=[QuickPasteProbe]::IsWindowVisible($child)}
+    })
+    return [ordered]@{windows=$windows; grid=$Grid.ToInt64(); children=$children}
+}
+
 function Test-ColorOverrides([IntPtr]$Window, [IntPtr]$List, [string]$Settings) {
     # Select the first synthetic clip and focus the list through its own mouse handler.
     Write-ColorProgress 'select-list'
@@ -850,21 +940,16 @@ function Test-ColorOverrides([IntPtr]$Window, [IntPtr]$List, [string]$Settings) 
     Write-ColorProgress 'focus-search'
     [QuickPasteProbe]::PostClick($search, 30, 10)
     Test-ColorStage $Window $List 'inactive' @('InactiveSelectedBG','InactiveSelectedText','SearchFocusBorder')
-    Write-ColorProgress 'search-notes'
-    [QuickPasteProbe]::SendTextBounded($search, 'notes', 'set synthetic color search')
-    $limit = [DateTime]::UtcNow.AddSeconds(8)
-    do {
-        Start-Sleep -Milliseconds 100
-        if ([DateTime]::UtcNow -gt $limit) { throw 'Custom-color synthetic search did not finish' }
-    } until ([QuickPasteProbe]::SendMessageBounded($List, 0x1004, 0, 0, 'read synthetic color search count').ToInt32() -eq 1)
+    # Nonempty FillList searches include nested groups. "notes" also matches
+    # the synthetic "Design notes" group, so use the unique clip word instead.
+    $query = 'Project'
+    Write-ColorProgress 'search-project'
+    [QuickPasteProbe]::SendTextBounded($search, $query, 'set synthetic color search')
+    Wait-ColorListCount $Window $List $query 1 'search-project'
     Test-ColorStage $Window $List 'search' @('SearchMatch','SearchFocusBorder')
     Write-ColorProgress 'clear-search'
     [QuickPasteProbe]::SendTextBounded($search, '', 'clear synthetic color search')
-    $limit = [DateTime]::UtcNow.AddSeconds(8)
-    do {
-        Start-Sleep -Milliseconds 100
-        if ([DateTime]::UtcNow -gt $limit) { throw 'Clearing custom-color synthetic search did not restore the list' }
-    } until ([QuickPasteProbe]::SendMessageBounded($List, 0x1004, 0, 0, 'read synthetic color search count').ToInt32() -eq 12)
+    Wait-ColorListCount $Window $List '' 12 'clear-search'
     [void][QuickPasteProbe]::MoveWindow($Window, 10, 10, 340, 270, $true)
     Start-Sleep -Milliseconds 200
     $bars = @()
@@ -874,12 +959,19 @@ function Test-ColorOverrides([IntPtr]$Window, [IntPtr]$List, [string]$Settings) 
             ($rect.Bottom - $rect.Top) -gt 4 * ($rect.Right - $rect.Left)) { $bars += $child }
     }
     if ($bars.Count -ne 1) { throw 'Expected the isolated custom-color vertical modern scroll bar' }
-    Write-ColorProgress 'scroll-normal'
-    [void][QuickPasteProbe]::SendMessageBounded($bars[0], 0x2A3, 0, 0, 'leave custom-color scrollbar') # WM_MOUSELEAVE
-    Test-ColorStage $Window $List 'scroll' @('ScrollThumb','ScrollTrack')
-    Write-ColorProgress 'scroll-hover'
-    [void][QuickPasteProbe]::SendMessageBounded($bars[0], 0x200, 0, 0x00010001, 'hover custom-color scrollbar') # WM_MOUSEMOVE
-    Test-ColorStage $Window $List 'scroll-hover' @('ScrollThumbHover','ScrollTrack')
+    $savedCursor = [QuickPasteProbe]::ReadCursor()
+    try {
+        # The scrollbar uses TrackMouseEvent. Drive actual enter/leave so its
+        # hover state agrees with the desktop cursor throughout pixel sampling.
+        $normalPointer = [QuickPasteProbe]::MoveCursorToWindow($List)
+        Write-ColorProgress 'scroll-normal' '' $normalPointer
+        Test-ColorStage $Window $List 'scroll' @('ScrollThumb','ScrollTrack')
+        $hoverPointer = [QuickPasteProbe]::MoveCursorToWindow($bars[0])
+        Write-ColorProgress 'scroll-hover' '' $hoverPointer
+        Test-ColorStage $Window $List 'scroll-hover' @('ScrollThumbHover','ScrollTrack')
+    } finally {
+        [QuickPasteProbe]::RestoreCursor($savedCursor)
+    }
     $text = Get-Content -LiteralPath $Settings -Raw
     foreach ($role in $script:uiColorRgb.Keys) {
         $rgb = $script:uiColorRgb[$role]
@@ -924,6 +1016,7 @@ function Edit-ProbePastedColor([IntPtr]$Popup, [int]$ProcessId, [string]$Hex, [b
         Start-Sleep -Milliseconds 80
         $edit = [IntPtr]::Zero
         foreach ($key in 0x71, 0x0D) { # F2 / Enter, supported keyboard edit paths vary between MFC versions.
+            Write-ColorProgress "editor-$stage-key-$key" '' (Get-ColorEditorState $ProcessId $grid)
             [void][QuickPasteProbe]::PostMessage($grid, 0x100, $key, 0)
             [void][QuickPasteProbe]::PostMessage($grid, 0x101, $key, 0)
             Start-Sleep -Milliseconds 100
@@ -936,11 +1029,14 @@ function Edit-ProbePastedColor([IntPtr]$Popup, [int]$ProcessId, [string]$Hex, [b
             $edit = [QuickPasteProbe]::FindVisibleEdit($grid)
         }
         if ($edit -eq [IntPtr]::Zero) {
+            Write-ColorProgress "editor-$stage-unavailable" '' (Get-ColorEditorState $ProcessId $grid)
             Save-ColorProbeImage $dialog 'colors-edit-unavailable'
             throw 'The native MFC marker color editor did not expose an in-place Edit; see colors-edit-unavailable.png'
         }
         Write-ColorProgress "editor-$stage-enter-hex"
         [QuickPasteProbe]::SendTextBounded($edit, $Hex, 'enter native marker color hex')
+        $editLength = [QuickPasteProbe]::SendMessageBounded($edit, 0xE, 0, 0, 'read native color edit text length').ToInt32()
+        Write-ColorProgress "editor-$stage-hex-entered" '' ([ordered]@{edit=$edit.ToInt64(); class=[QuickPasteProbe]::WindowClass($edit); inputHex=$Hex; textLength=$editLength})
         Save-ColorProbeImage $dialog "colors-edit-$stage"
         Write-ColorProgress "editor-$stage-close"
         # CAdvGeneral::OnOK calls EndEditItem, so this exercises the actual
@@ -949,7 +1045,11 @@ function Edit-ProbePastedColor([IntPtr]$Popup, [int]$ProcessId, [string]$Hex, [b
         $limit = [DateTime]::UtcNow.AddSeconds(5)
         while ([QuickPasteProbe]::IsWindowVisible($dialog)) {
             Start-Sleep -Milliseconds 100
-            if ([DateTime]::UtcNow -gt $limit) { throw "Native color dialog did not close after $stage" }
+            if ([DateTime]::UtcNow -gt $limit) {
+                Write-ColorProgress "editor-$stage-close-timeout" '' (Get-ColorEditorState $ProcessId $grid)
+                Save-ColorProbeImage $dialog "colors-edit-$stage-close-timeout"
+                throw "Native color dialog did not close after $stage"
+            }
         }
     } finally {
         if ([QuickPasteProbe]::IsWindowVisible($dialog)) { [void][QuickPasteProbe]::PostMessage($dialog, 0x111, 2, 0) }
