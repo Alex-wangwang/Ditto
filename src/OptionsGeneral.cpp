@@ -447,8 +447,6 @@ void COptionsGeneral::OnButtonAbout()
 
 void COptionsGeneral::OnBnClickedButtonAdvanced()
 {
-	CDimWnd dim(this->GetParent());
-
 	CAdvGeneral adv(this);
 	adv.DoModal();
 }

@@ -41,6 +41,9 @@ COLORREF CTheme::GetUiColorDefault(UiColor color) const
 	case UiColor::ScrollThumb: return m_scrollBarThumb;
 	case UiColor::ScrollThumbHover: return m_scrollBarThumbHover;
 	case UiColor::ScrollTrack: return m_scrollBarTrack;
+	case UiColor::PreviewBG: return m_descriptionWindowBG;
+	case UiColor::PreviewText: return m_descriptionWindowText;
+	case UiColor::PreviewBorder: return m_Border;
 	default: return CLR_NONE; // Icons retain their original PNG colors.
 	}
 }

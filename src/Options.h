@@ -660,6 +660,10 @@ public:
 	static int GetQuickPasteCornerRadius();
 	static void SetQuickPasteCornerRadius(int val);
 
+	// -1 follows the Quick Paste window; 0 selects square preview corners.
+	static int GetPreviewCornerRadius();
+	static void SetPreviewCornerRadius(int val);
+
 	static BOOL GetAddCFHDROP_OnDrag();
 	static void SetAddCFHDROP_OnDrag(BOOL val);
 

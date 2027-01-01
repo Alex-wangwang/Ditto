@@ -1193,6 +1193,7 @@ BOOL CQPasteWnd::ShowQPasteWindow(BOOL bFillList)
 	// before the native list paints its empty area or the overlays are shown.
 	m_lstHeader.SetBkColor(CGetSetOptions::m_Theme.MainWindowBG());
 	RefreshScrollBarColors();
+	m_lstHeader.RefreshPreviewAppearance();
 	m_ShowGroupsFolderBottom.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
 	m_BackButton.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
 	m_systemMenu.SetBackgroundColor(CGetSetOptions::m_Theme.MainWindowBG());
@@ -8402,8 +8403,9 @@ void CQPasteWnd::RefreshThemeColors()
 	SetCaptionColorActive(CGetSetOptions::m_bShowPersistent, theApp.GetConnectCV());
 	SetCaptionOn(CGetSetOptions::GetCaptionPos(), true, CGetSetOptions::m_Theme.GetCaptionSize(), CGetSetOptions::m_Theme.GetCaptionFontSize());
 	
-	// Refresh scrollbar colors
+	// Refresh cached colors in the overlays and both preview windows.
 	RefreshScrollBarColors();
+	m_lstHeader.RefreshPreviewAppearance();
 	
 	// Force repaint of the entire window including non-client area
 	SetWindowPos(NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);

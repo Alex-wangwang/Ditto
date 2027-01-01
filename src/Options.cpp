@@ -201,6 +201,9 @@ namespace
 		_T("UiColorShortcutIcon"),
 		_T("UiColorGroupIcon"),
 		_T("UiColorInGroupIcon"),
+		_T("UiColorPreviewBG"),
+		_T("UiColorPreviewText"),
+		_T("UiColorPreviewBorder"),
 	}};
 	std::array<COLORREF, UiColorCount> g_uiColorOverrides = [] {
 		std::array<COLORREF, UiColorCount> values;
@@ -3029,6 +3032,16 @@ void CGetSetOptions::SetQuickPasteCornerRadius(int val)
 {
 	m_quickPasteCornerRadius = std::clamp(val, 0, MaxQuickPasteCornerRadius);
 	SetProfileLong(_T("QuickPasteCornerRadius"), m_quickPasteCornerRadius);
+}
+
+int CGetSetOptions::GetPreviewCornerRadius()
+{
+	return std::clamp(GetProfileLong(_T("PreviewCornerRadius"), -1), -1L, static_cast<long>(MaxQuickPasteCornerRadius));
+}
+
+void CGetSetOptions::SetPreviewCornerRadius(int val)
+{
+	SetProfileLong(_T("PreviewCornerRadius"), std::clamp(val, -1, MaxQuickPasteCornerRadius));
 }
 
 BOOL CGetSetOptions::GetAddCFHDROP_OnDrag()

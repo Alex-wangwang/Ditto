@@ -164,6 +164,7 @@ END_MESSAGE_MAP()
 #define SETTING_USE_MODERN_SCROLLBAR 110
 #define SETTING_ENFORCE_CLIPBOARD_IGNORE_FORMATS 111
 #define SETTING_QUICK_PASTE_CORNER_RADIUS 112
+#define SETTING_PREVIEW_CORNER_RADIUS 113
 #define SETTING_UI_COLOR_FIRST 200
 
 BOOL CAdvGeneral::OnInitDialog()
@@ -228,6 +229,12 @@ BOOL CAdvGeneral::OnInitDialog()
 		(long)CGetSetOptions::GetQuickPasteCornerRadius(), _T(""), SETTING_QUICK_PASTE_CORNER_RADIUS);
 	cornerRadius->EnableSpinControl(TRUE, 0, CGetSetOptions::MaxQuickPasteCornerRadius);
 	pGroupTest->AddSubItem(cornerRadius);
+
+	auto previewRadius = new CMFCPropertyGridProperty(
+		_T("Preview corner radius (-1 = follow Quick Paste, 0-24 logical pixels)"),
+		(long)CGetSetOptions::GetPreviewCornerRadius(), _T(""), SETTING_PREVIEW_CORNER_RADIUS);
+	previewRadius->EnableSpinControl(TRUE, -1, CGetSetOptions::MaxQuickPasteCornerRadius);
+	pGroupTest->AddSubItem(previewRadius);
 
 	auto hotKeyFontSize = new CMFCPropertyGridProperty(
 		_T("First ten hot keys font size (5-24 pt)"),
@@ -456,6 +463,9 @@ void CAdvGeneral::AddUiColorProperties()
 		_T("Shortcut key icon"),
 		_T("Group icon"),
 		_T("In-group icon"),
+		_T("Preview background"),
+		_T("Preview text"),
+		_T("Preview border"),
 	};
 	static_assert(_countof(names) == static_cast<size_t>(UiColor::Count), "Every marker color needs an editor");
 	auto group = new CMFCPropertyGridProperty(_T("Interface marker colors"));
@@ -465,7 +475,7 @@ void CAdvGeneral::AddUiColorProperties()
 	for (int index = 0; index < static_cast<int>(UiColor::Count); ++index)
 	{
 		const auto color = static_cast<UiColor>(index);
-		const bool icon = color >= UiColor::StarIcon;
+		const bool icon = color >= UiColor::StarIcon && color <= UiColor::InGroupIcon;
 		auto property = new CMFCPropertyGridColorProperty(names[index],
 			CGetSetOptions::GetUiColorOverride(color), NULL, description, SETTING_UI_COLOR_FIRST + index);
 		const CString automatic = icon
@@ -523,6 +533,10 @@ void CAdvGeneral::LocalizeProperties()
 			else if (settingId == SETTING_FIRST_TEN_HOTKEYS_FONT_SIZE)
 			{
 				translatedName = theApp.m_Language.GetString(_T("FirstTenHotKeysFontSize"), englishName);
+			}
+			else if (settingId == SETTING_PREVIEW_CORNER_RADIUS)
+			{
+				translatedName = theApp.m_Language.GetString(_T("PreviewCornerRadius"), englishName);
 			}
 			else if (settingId == SETTING_QUICK_PASTE_CORNER_RADIUS)
 			{
@@ -952,6 +966,12 @@ void CAdvGeneral::OnBnClickedOk()
 				if (pNewValue->lVal != pOrigValue->lVal)
 				{
 					CGetSetOptions::SetQuickPasteCornerRadius(pNewValue->lVal);
+				}
+				break;
+			case SETTING_PREVIEW_CORNER_RADIUS:
+				if (pNewValue->lVal != pOrigValue->lVal)
+				{
+					CGetSetOptions::SetPreviewCornerRadius(pNewValue->lVal);
 				}
 				break;
 			case SETTING_FIRST_TEN_HOTKEYS_FONT_SIZE:

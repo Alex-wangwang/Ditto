@@ -91,7 +91,7 @@ BOOL CToolTipEx::Create(CWnd *pParentWnd)
     CString szClassName = AfxRegisterWndClass(CS_CLASSDC | CS_SAVEBITS, LoadCursor(NULL, IDC_ARROW));
 
     // Create the window - just don't show it yet.
-    if( !CWnd::CreateEx(0, szClassName, _T(""), WS_POPUP,
+    if( !CWnd::CreateEx(0, szClassName, _T(""), WS_POPUP | WS_CLIPCHILDREN,
        0, 0, 0, 0, pParentWnd->GetSafeHwnd(), 0, NULL))
     {
         return FALSE;
@@ -147,6 +147,7 @@ BOOL CToolTipEx::Create(CWnd *pParentWnd)
 	m_folderPathStatic.SetTextColor(CGetSetOptions::m_Theme.DescriptionWindowText());
 	
 	m_saveWindowLockout = false;
+	RefreshAppearance();
 
     return TRUE;
 }
@@ -312,6 +313,7 @@ BOOL CToolTipEx::Show(CPoint point)
 		}
 	}
 
+	RefreshAppearance();
 	ShowWindow(SW_SHOWNA);
 	//this->Invalidate();
 	//this->UpdateWindow();	
@@ -732,10 +734,10 @@ BOOL CToolTipEx::SetLogFont(LPLOGFONT lpLogFont, BOOL bRedraw /*=TRUE*/)
     m_Font.DeleteObject();
     m_Font.CreateFontIndirect(&LogFont);
 
-    if(bRedraw && ::IsWindow(GetSafeHwnd()))
-    {
-        Invalidate();
-    }
+	if (::IsWindow(m_RichEdit.GetSafeHwnd()) && m_richEditIsPlainText)
+		m_RichEdit.SetFont(&m_Font, bRedraw);
+	if (bRedraw && ::IsWindow(GetSafeHwnd()))
+		RefreshAppearance();
 
     return TRUE;
 }
@@ -762,8 +764,132 @@ void CToolTipEx::OnSize(UINT nType, int cx, int cy)
 	MoveControls();
 }
 
+void CToolTipEx::RefreshAppearance()
+{
+	if (!::IsWindow(m_RichEdit.GetSafeHwnd()) || m_refreshingAppearance)
+		return;
+
+	m_refreshingAppearance = true;
+	const COLORREF background = CGetSetOptions::m_Theme.DescriptionWindowBG();
+	const COLORREF text = CGetSetOptions::m_Theme.DescriptionWindowText();
+	m_DittoWindow.SetCaptionColors(background, background, CGetSetOptions::m_Theme.DescriptionWindowBorder());
+	m_DittoWindow.SetCaptionTextColor(text);
+	m_RichEdit.SetBackgroundColor(FALSE, background);
+	m_optionsButton.SetBackgroundColor(background);
+	m_clipDataStatic.SetBkColor(background);
+	m_clipDataStatic.SetTextColor(text);
+	m_folderPathStatic.SetBkColor(background);
+	m_folderPathStatic.SetTextColor(text);
+	ApplyPlainTextAppearance();
+	MoveControls();
+	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_NOERASE);
+	m_refreshingAppearance = false;
+}
+
+void CToolTipEx::ApplyPlainTextAppearance()
+{
+	// RTF and HTML retain their own character formatting. Only the plain-text
+	// view follows the preview text color, without losing its scroll/selection.
+	const COLORREF text = CGetSetOptions::m_Theme.DescriptionWindowText();
+	if (!m_richEditIsPlainText || m_plainTextColor == text)
+		return;
+
+	CHARRANGE selection;
+	m_RichEdit.GetSel(selection);
+	POINT scroll = {};
+	m_RichEdit.SendMessage(EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+	CHARFORMAT format = {};
+	format.cbSize = sizeof(format);
+	format.dwMask = CFM_COLOR;
+	format.crTextColor = text;
+	m_RichEdit.SetDefaultCharFormat(format);
+	m_RichEdit.SendMessage(EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&format);
+	m_plainTextColor = text;
+	HighlightSearchText();
+	m_RichEdit.SetSel(selection);
+	m_RichEdit.SendMessage(EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+}
+
+void CToolTipEx::UpdateWindowCorners()
+{
+	CRect window;
+	GetWindowRect(window);
+	if (window.IsRectEmpty())
+		return;
+
+	int logicalRadius = CGetSetOptions::GetPreviewCornerRadius();
+	if (logicalRadius < 0)
+		logicalRadius = CGetSetOptions::m_quickPasteCornerRadius;
+	const int requested = m_DittoWindow.m_dpi.Scale(max(0, min(24, logicalRadius)));
+	const int radius = min(requested, min(window.Width(), window.Height()) / 2);
+	m_DittoWindow.m_cornerRadius = radius;
+	if (radius == m_cornerRegionRadius && (radius == 0 || window.Size() == m_cornerRegionSize))
+		return;
+
+	CRgn corners;
+	if (radius > 0 && !m_DittoWindow.CreateWindowRegion(corners, window.Size()))
+		return;
+
+	// Cache before SetWindowRgn's synchronous position/size notifications.
+	// A null region explicitly restores square corners after a setting change.
+	m_cornerRegionSize = window.Size();
+	m_cornerRegionRadius = radius;
+	if (SetWindowRgn((HRGN)corners.GetSafeHandle(), FALSE))
+	{
+		if (radius > 0)
+			corners.Detach();
+	}
+	else
+		m_cornerRegionRadius = -1;
+}
+
+void CToolTipEx::UpdateControlRegions()
+{
+	CRect window;
+	GetWindowRect(window);
+	CRgn interior;
+	if (m_DittoWindow.m_cornerRadius > 0 &&
+		!m_DittoWindow.CreateWindowRegion(interior, window.Size(), m_DittoWindow.m_borderSize))
+		return;
+
+	for (CWnd* child = GetWindow(GW_CHILD); child != NULL; child = child->GetWindow(GW_HWNDNEXT))
+	{
+		CRgn existing;
+		existing.CreateRectRgn(0, 0, 0, 0);
+		const bool hasRegion = child->GetWindowRgn(existing) != ERROR;
+		if (m_DittoWindow.m_cornerRadius == 0)
+		{
+			if (hasRegion && child->SetWindowRgn(NULL, FALSE))
+				child->RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_NOERASE);
+			continue;
+		}
+
+		CRect bounds;
+		child->GetWindowRect(bounds);
+		CRgn region, translated;
+		if (!region.CreateRectRgn(0, 0, max(0, bounds.Width()), max(0, bounds.Height())) ||
+			!translated.CreateRectRgn(0, 0, 0, 0))
+			continue;
+		translated.CopyRgn(&interior);
+		translated.OffsetRgn(window.left - bounds.left, window.top - bounds.top);
+		region.CombineRgn(&region, &translated, RGN_AND);
+		if (hasRegion && existing.EqualRgn(&region))
+			continue;
+		if (child->SetWindowRgn((HRGN)region.GetSafeHandle(), FALSE))
+		{
+			region.Detach();
+			child->RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_NOERASE);
+		}
+	}
+}
+
 void CToolTipEx::MoveControls()
 {
+	if (!::IsWindow(m_RichEdit.GetSafeHwnd()) || m_movingControls)
+		return;
+	m_movingControls = true;
+	UpdateWindowCorners();
+
 	CRect cr;
 	GetClientRect(cr);
 
@@ -781,7 +907,7 @@ void CToolTipEx::MoveControls()
 		m_folderPathStatic.ShowWindow(SW_HIDE);
 	}
 
-	cr.DeflateRect(0, 0, 0, bottom);
+	cr.bottom = max(cr.top, cr.bottom - bottom);
 
 	m_RichEdit.MoveWindow(cr);
 	m_imageViewer.MoveWindow(cr);
@@ -792,11 +918,14 @@ void CToolTipEx::MoveControls()
 
 	m_optionsButton.MoveWindow(cr.left, cr.bottom + m_DittoWindow.m_dpi.Scale(3) + optionsExtra, m_DittoWindow.m_dpi.Scale(17), m_DittoWindow.m_dpi.Scale(17));
 
-	m_clipDataStatic.MoveWindow(cr.left + m_DittoWindow.m_dpi.Scale(19), cr.bottom + m_DittoWindow.m_dpi.Scale(4), cr.Width() - cr.left + m_DittoWindow.m_dpi.Scale(19), m_DittoWindow.m_dpi.Scale(20));
+	const int footerWidth = max(0, cr.Width() - m_DittoWindow.m_dpi.Scale(19));
+	m_clipDataStatic.MoveWindow(cr.left + m_DittoWindow.m_dpi.Scale(19), cr.bottom + m_DittoWindow.m_dpi.Scale(4), footerWidth, m_DittoWindow.m_dpi.Scale(20));
 
-	m_folderPathStatic.MoveWindow(cr.left + m_DittoWindow.m_dpi.Scale(19), cr.bottom + m_DittoWindow.m_dpi.Scale(20), cr.Width() - cr.left + m_DittoWindow.m_dpi.Scale(19), m_DittoWindow.m_dpi.Scale(20));
+	m_folderPathStatic.MoveWindow(cr.left + m_DittoWindow.m_dpi.Scale(19), cr.bottom + m_DittoWindow.m_dpi.Scale(20), footerWidth, m_DittoWindow.m_dpi.Scale(20));
+	UpdateControlRegions();
+	m_movingControls = false;
 
-	this->Invalidate();
+	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_NOCHILDREN | RDW_NOERASE);
 
 	if (m_saveWindowLockout == false)
 	{
@@ -865,6 +994,8 @@ void CToolTipEx::SetHtmlText(const CString &html)
 void CToolTipEx::SetRTFText(const CStringA &rtf)
 {
 	//OutputDebugStringA("SetRTF-" + rtf.Left(20) + "\r\n");
+	m_richEditIsPlainText = false;
+	m_plainTextColor = CLR_INVALID;
     m_RichEdit.SetRTF(rtf);
     m_csRTF = rtf;
 	m_RichEdit.SetSel(0, 0);
@@ -882,20 +1013,14 @@ void CToolTipEx::SetToolTipText(const CString &csText)
 {
 	//OutputDebugString(_T("SetRTF-") + csText.Left(20) + "\r\n");
 
+	m_richEditIsPlainText = true;
+	m_plainTextColor = CLR_INVALID;
     m_csText = csText;
     m_RichEdit.SetFont(&m_Font);
     m_RichEdit.SetText(csText);
 	m_RichEdit.SetSel(0, 0);
 
-	CHARFORMAT cfNew;
-	cfNew.cbSize = sizeof(CHARFORMAT);
-	cfNew.dwMask = CFM_COLOR;
-	cfNew.dwEffects = CFM_COLOR;
-	cfNew.dwEffects &= ~CFE_AUTOCOLOR;
-	cfNew.crTextColor = CGetSetOptions::m_Theme.DescriptionWindowText();
-	m_RichEdit.SetDefaultCharFormat(cfNew);
-
-	HighlightSearchText();
+	ApplyPlainTextAppearance();
 }
 
 void CToolTipEx::HighlightSearchText()
@@ -1318,6 +1443,8 @@ void CToolTipEx::OnPaint()
 
 	// Cleanup
 	dc.SelectObject(pOldBrush);
+	if (m_DittoWindow.m_cornerRadius > 0)
+		m_DittoWindow.DrawWindowBorder(dc, this, true);
 }
 
 void CToolTipEx::OnFirstHidedescriptionwindowonm()
@@ -1485,15 +1612,10 @@ LRESULT CToolTipEx::OnDpiChanged(WPARAM wParam, LPARAM lParam)
 	m_optionsButton.LoadStdImageDPI(m_DittoWindow.m_dpi.GetDPI(), IDB_COG_16_16, IDB_COG_20_20, IDB_COG_24_24, cog_28, IDB_COG_32_32, _T("PNG"));
 
 	m_clipDataFont.DeleteObject();
-	m_clipDataFont.CreateFont(-m_DittoWindow.m_dpi.Scale(8), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 3, 2, 1, 34, _T("Segoe UI"));
+	m_clipDataFont.CreateFont(-m_DittoWindow.m_dpi.Scale(11), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 3, 2, 1, 34, _T("Segoe UI"));
 	
 	m_clipDataStatic.SetFont(&m_clipDataFont);
-	m_clipDataStatic.SetBkColor(CGetSetOptions::m_Theme.DescriptionWindowBG());
-	m_clipDataStatic.SetTextColor(RGB(80, 80, 80));
-
 	m_folderPathStatic.SetFont(&m_clipDataFont);
-	m_folderPathStatic.SetBkColor(CGetSetOptions::m_Theme.DescriptionWindowBG());
-	m_folderPathStatic.SetTextColor(RGB(80, 80, 80));
 
 	LOGFONT lf;
 	m_Font.GetLogFont(&lf);
@@ -1503,11 +1625,10 @@ LRESULT CToolTipEx::OnDpiChanged(WPARAM wParam, LPARAM lParam)
 	m_Font.DeleteObject();
 	m_Font.CreateFontIndirect(&lf);
 
-	m_RichEdit.SetFont(&m_Font);
+	if (m_richEditIsPlainText)
+		m_RichEdit.SetFont(&m_Font);
 
-	this->MoveControls();
-	this->Invalidate();
-	this->UpdateWindow();
+	RefreshAppearance();
 
 	return TRUE;
 }
@@ -1560,10 +1681,7 @@ void CToolTipEx::OnFirstViewtext()
 	}
 	m_imageViewer.ShowWindow(SW_HIDE);
 
-	m_RichEdit.SetText(m_csText);
-
-	m_RichEdit.SetSel(0, 0);
-	HighlightSearchText();
+	SetToolTipText(m_csText);
 
 	m_RichEdit.ShowWindow(SW_SHOW);
 
@@ -1584,10 +1702,7 @@ void CToolTipEx::OnFirstViewrtf()
 	}
 	m_imageViewer.ShowWindow(SW_HIDE);
 
-	m_RichEdit.SetRTF(m_csRTF);
-
-	m_RichEdit.SetSel(0, 0);
-	HighlightSearchText();
+	SetRTFText(m_csRTF);
 
 	m_RichEdit.ShowWindow(SW_SHOW);
 

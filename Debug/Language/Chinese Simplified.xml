@@ -470,6 +470,10 @@
 		<Item English_Text = "Shortcut key icon" ID = "AdvancedOption_213">快捷键图标</Item>
 		<Item English_Text = "Group icon" ID = "AdvancedOption_214">分组图标</Item>
 		<Item English_Text = "In-group icon" ID = "AdvancedOption_215">属于分组图标</Item>
+		<Item English_Text = "Preview background" ID = "AdvancedOption_216">预览背景</Item>
+		<Item English_Text = "Preview text" ID = "AdvancedOption_217">预览文字</Item>
+		<Item English_Text = "Preview border" ID = "AdvancedOption_218">预览边框</Item>
+		<Item English_Text = "Preview corner radius (-1 = follow Quick Paste, 0-24 logical pixels)" ID = "PreviewCornerRadius">预览圆角（-1 跟随主窗口，0–24 逻辑像素，0 为直角）</Item>
 		<Item English_Text = "Advanced Options" ID = "AdvancedOptionsTitle">高级选项</Item>
 		<Item English_Text = "Property" ID = "AdvancedPropertyHeader">属性</Item>
 		<Item English_Text = "Value" ID = "AdvancedValueHeader">值</Item>

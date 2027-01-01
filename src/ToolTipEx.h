@@ -55,6 +55,7 @@ public:
 
 	void DoSearch();
 	void MoveControls();
+	void RefreshAppearance();
 
 	BOOL SetLogFont(LPLOGFONT lpLogFont, BOOL bRedraw /*=TRUE*/);
 
@@ -106,12 +107,21 @@ protected:
 	bool m_showingRTF;
 	bool m_showingHTML;
 	bool m_showingImage;
+	bool m_richEditIsPlainText = true;
+	COLORREF m_plainTextColor = CLR_INVALID;
+	bool m_refreshingAppearance = false;
+	bool m_movingControls = false;
+	CSize m_cornerRegionSize = CSize(0, 0);
+	int m_cornerRegionRadius = -1;
 
 protected:
 	CString GetFieldFromString(CString ref, int nIndex, TCHAR ch);	
 	BOOL IsCursorInToolTip();
 	void HighlightSearchText();	
 	void ApplyWordWrap();
+	void ApplyPlainTextAppearance();
+	void UpdateWindowCorners();
+	void UpdateControlRegions();
 	void SaveWindowSize();
 	CString m_mouseDownOnLink;
 

@@ -22,6 +22,9 @@ enum class UiColor
 	ShortcutIcon,
 	GroupIcon,
 	InGroupIcon,
+	PreviewBG,
+	PreviewText,
+	PreviewBorder,
 	Count
 };
 
@@ -70,8 +73,9 @@ public:
 	int GetCaptionSize() const { return m_captionSize; }
 	int GetCaptionFontSize() const { return m_captionFontSize; }
 
-	COLORREF DescriptionWindowBG() const { return m_descriptionWindowBG; }
-	COLORREF DescriptionWindowText() const { return m_descriptionWindowText; }
+	COLORREF DescriptionWindowBG() const { return GetUiColor(UiColor::PreviewBG); }
+	COLORREF DescriptionWindowText() const { return GetUiColor(UiColor::PreviewText); }
+	COLORREF DescriptionWindowBorder() const { return GetUiColor(UiColor::PreviewBorder); }
 
 	// Modern scrollbar colors
 	COLORREF ScrollBarThumb() const { return GetUiColor(UiColor::ScrollThumb); }

@@ -17,6 +17,8 @@
 #include <cwchar>   // For swscanf
 #include <algorithm> // For std::round
 #include <gdiplus.h>
+#include <uxtheme.h>
+#pragma comment(lib, "uxtheme.lib")
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -65,6 +67,206 @@ void CQuickPasteStatusImage::DrawStatus(CDC* dc, int x, int y, COLORREF color)
 	attributes.SetColorMatrix(&matrix);
 	graphics.DrawImage(image, Gdiplus::Rect(x, y, width, height),
 		0, 0, width, height, Gdiplus::UnitPixel, &attributes);
+}
+
+static int PreviewWindowDpi(HWND window, int fallback)
+{
+	typedef UINT(WINAPI* GetDpiForWindowFn)(HWND);
+	static const GetDpiForWindowFn getDpi = []() -> GetDpiForWindowFn
+	{
+		HMODULE user32 = ::GetModuleHandle(_T("user32.dll"));
+		return user32 != NULL ? reinterpret_cast<GetDpiForWindowFn>(
+			::GetProcAddress(user32, "GetDpiForWindow")) : NULL;
+	}();
+	const UINT dpi = getDpi != NULL ? getDpi(window) : 0;
+	return dpi > 0 ? static_cast<int>(dpi) : max(1, fallback);
+}
+
+void CQuickPasteHoverTip::ApplyAppearance(CFont* font, int dpi)
+{
+	if (!::IsWindow(GetSafeHwnd()) || m_applyingAppearance)
+		return;
+	m_applyingAppearance = true;
+
+	// Keep the source font at the list's actual DPI. A tooltip can be placed on
+	// a different monitor, so its physical font and shape use its own DPI.
+	LOGFONT source{};
+	if (font != NULL && font->GetSafeHandle() != NULL && font->GetLogFont(&source))
+	{
+		m_sourceFont = source;
+		m_sourceDpi = max(1, dpi);
+		m_hasSourceFont = true;
+	}
+	dpi = PreviewWindowDpi(GetSafeHwnd(), m_sourceDpi);
+	m_appliedDpi = dpi;
+
+	// Visual styles otherwise ignore explicit tooltip colors. Do this once:
+	// changing the theme while handling a text callback can trigger more layout.
+	if (!m_classicThemeApplied)
+	{
+		m_classicThemeApplied = true;
+		::SetWindowTheme(GetSafeHwnd(), L"", L"");
+	}
+	if (GetTipBkColor() != CGetSetOptions::m_Theme.DescriptionWindowBG())
+		SetTipBkColor(CGetSetOptions::m_Theme.DescriptionWindowBG());
+	if (GetTipTextColor() != CGetSetOptions::m_Theme.DescriptionWindowText())
+		SetTipTextColor(CGetSetOptions::m_Theme.DescriptionWindowText());
+	if (GetMaxTipWidth() != 500)
+		SetMaxTipWidth(500); // Preserve the existing hover-preview wrapping limit.
+
+	if (m_hasSourceFont)
+	{
+		LOGFONT wanted = m_sourceFont;
+		wanted.lfHeight = MulDiv(wanted.lfHeight, dpi, m_sourceDpi);
+		wanted.lfWidth = MulDiv(wanted.lfWidth, dpi, m_sourceDpi);
+		LOGFONT current{};
+		if (m_previewFont.GetSafeHandle() == NULL || !m_previewFont.GetLogFont(&current) ||
+			memcmp(&wanted, &current, sizeof(wanted)) != 0)
+		{
+			CFont replacement;
+			if (replacement.CreateFontIndirect(&wanted))
+			{
+				HFONT previous = (HFONT)m_previewFont.Detach();
+				m_previewFont.Attach(replacement.Detach());
+				SetFont(&m_previewFont, FALSE);
+				if (previous != NULL)
+					::DeleteObject(previous);
+			}
+		}
+		if ((HFONT)SendMessage(WM_GETFONT) != (HFONT)m_previewFont.GetSafeHandle())
+			SetFont(&m_previewFont, FALSE);
+	}
+
+	int logicalRadius = CGetSetOptions::GetPreviewCornerRadius();
+	if (logicalRadius < 0)
+		logicalRadius = CGetSetOptions::m_quickPasteCornerRadius;
+	m_radius = max(0, MulDiv(logicalRadius, max(1, dpi), 96));
+	m_borderWidth = max(1, MulDiv(1, max(1, dpi), 96));
+	const int padding = max(MulDiv(6, max(1, dpi), 96), m_radius / 3);
+	CRect margins(padding, padding, padding, padding), previousMargins;
+	SendMessage(TTM_GETMARGIN, 0, (LPARAM)(LPRECT)previousMargins);
+	if (margins != previousMargins)
+		SendMessage(TTM_SETMARGIN, 0, (LPARAM)(LPRECT)margins);
+	UpdateWindowShape();
+	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_NOERASE);
+	m_applyingAppearance = false;
+}
+
+void CQuickPasteHoverTip::SetPreviewText(const CString& text)
+{
+	// Native tooltips do not retain callback text as a standard window title.
+	m_previewText = text;
+}
+
+void CQuickPasteHoverTip::UpdateWindowShape()
+{
+	if (m_settingRegion || !::IsWindow(GetSafeHwnd()))
+		return;
+	CRect window;
+	GetWindowRect(window);
+	if (window.IsRectEmpty())
+		return;
+
+	const int radius = min(m_radius, min(window.Width(), window.Height()) / 2);
+	CRgn existing;
+	existing.CreateRectRgn(0, 0, 0, 0);
+	const bool hasRegion = GetWindowRgn(existing) != ERROR;
+	CRgn desired;
+	if (radius > 0)
+	{
+		if (!desired.CreateRoundRectRgn(0, 0, window.Width() + 1, window.Height() + 1,
+			2 * radius, 2 * radius))
+			return;
+		if (hasRegion && existing.EqualRgn(&desired))
+			return;
+	}
+	else if (!hasRegion)
+	{
+		return;
+	}
+
+	// SetWindowRgn sends WINDOWPOS messages synchronously.
+	m_settingRegion = true;
+	if (SetWindowRgn((HRGN)desired.GetSafeHandle(), FALSE) && radius > 0)
+		desired.Detach();
+	m_settingRegion = false;
+}
+
+void CQuickPasteHoverTip::DrawPreviewBorder(HDC target, bool clientCoordinates)
+{
+	CRect window;
+	GetWindowRect(window);
+	if (window.IsRectEmpty())
+		return;
+
+	CRgn outline, bounds;
+	outline.CreateRectRgn(0, 0, window.Width(), window.Height());
+	bounds.CreateRectRgn(0, 0, window.Width(), window.Height());
+	if (GetWindowRgn(outline) == ERROR)
+		outline.CopyRgn(&bounds);
+	else
+		outline.CombineRgn(&outline, &bounds, RGN_AND);
+	if (clientCoordinates)
+	{
+		CPoint origin(0, 0);
+		ClientToScreen(&origin);
+		outline.OffsetRgn(window.left - origin.x, window.top - origin.y);
+	}
+
+	HDC dc = target != NULL ? target : ::GetWindowDC(GetSafeHwnd());
+	if (dc == NULL)
+		return;
+	const int saved = ::SaveDC(dc);
+	if (saved != 0)
+	{
+		if (clientCoordinates)
+		{
+			CRect client;
+			GetClientRect(client);
+			::IntersectClipRect(dc, client.left, client.top, client.right, client.bottom);
+		}
+		CBrush border(CGetSetOptions::m_Theme.DescriptionWindowBorder());
+		::FrameRgn(dc, (HRGN)outline.GetSafeHandle(), (HBRUSH)border.GetSafeHandle(),
+			m_borderWidth, m_borderWidth);
+		::RestoreDC(dc, saved);
+	}
+	if (target == NULL)
+		::ReleaseDC(GetSafeHwnd(), dc);
+}
+
+LRESULT CQuickPasteHoverTip::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
+{
+	if (message == WM_GETTEXTLENGTH)
+		return m_previewText.GetLength();
+	if (message == WM_GETTEXT)
+	{
+		if (wParam == 0 || lParam == 0)
+			return 0;
+		const size_t length = min(static_cast<size_t>(m_previewText.GetLength()),
+			static_cast<size_t>(wParam - 1));
+		memcpy(reinterpret_cast<void*>(lParam), m_previewText.GetString(), length * sizeof(TCHAR));
+		reinterpret_cast<TCHAR*>(lParam)[length] = _T('\0');
+		return static_cast<LRESULT>(length);
+	}
+	const LRESULT result = CToolTipCtrl::WindowProc(message, wParam, lParam);
+	if (message == WM_WINDOWPOSCHANGED || message == WM_SIZE || message == WM_SHOWWINDOW ||
+		message == WM_DPICHANGED)
+	{
+		if (!m_applyingAppearance && PreviewWindowDpi(GetSafeHwnd(), m_sourceDpi) != m_appliedDpi)
+		{
+			ApplyAppearance(NULL, 0);
+			if (IsWindowVisible())
+				Update(); // Re-measure text after a real monitor/DPI transition.
+		}
+		UpdateWindowShape();
+	}
+	if (message == WM_PAINT || message == WM_NCPAINT)
+		DrawPreviewBorder();
+	else if (message == WM_PRINT && (lParam & PRF_NONCLIENT) != 0)
+		DrawPreviewBorder((HDC)wParam);
+	else if (message == WM_PRINTCLIENT)
+		DrawPreviewBorder((HDC)wParam, true);
+	return result;
 }
 
 // Static map to hold W3C color names and their RGB values
@@ -245,10 +447,10 @@ CQListCtrl::CQListCtrl()
 CQListCtrl::~CQListCtrl()
 {
 	if (m_pchTip != NULL)
-		delete m_pchTip;
+		delete[] m_pchTip;
 
 	if (m_pwchTip != NULL)
-		delete m_pwchTip;
+		delete[] m_pwchTip;
 
 	m_Font.DeleteObject();
 
@@ -275,6 +477,8 @@ BEGIN_MESSAGE_MAP(CQListCtrl, CListCtrl)
 	ON_NOTIFY_REFLECT(LVN_KEYDOWN, OnKeydown)
 	ON_NOTIFY_REFLECT(NM_CUSTOMDRAW, OnCustomdrawList)
 	ON_WM_MOUSEMOVE()
+	ON_WM_MOUSELEAVE()
+	ON_WM_DESTROY()
 	ON_WM_SYSKEYDOWN()
 	ON_WM_ERASEBKGND()
 	ON_WM_CREATE()
@@ -1227,24 +1431,18 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
 	TOOLTIPTEXTW* pTTTW = (TOOLTIPTEXTW*)pNMHDR;
 	CString strTipText;
 
-	UINT_PTR nID = pNMHDR->idFrom;
+	if (pNMHDR->hwndFrom != m_hoverTip.GetSafeHwnd())
+		return FALSE;
+	if (m_hoverRow < 0 || m_hoverRow >= GetItemCount())
+		return FALSE;
 
-	if (nID == 0)	  	// Notification in NT from automatically
-		return FALSE;   	// created tooltip
-
-	::SendMessage(pNMHDR->hwndFrom, TTM_SETMAXTIPWIDTH, 0, 500);
-
-	if (CGetSetOptions::m_tooltipTimeout > 0)
-	{
-		::SendMessage(pNMHDR->hwndFrom, TTM_SETDELAYTIME, TTDT_AUTOPOP, MAKELPARAM(CGetSetOptions::m_tooltipTimeout, 0));
-	}
-
-	// Use Item's name as the tool tip. Change this for something different.
-	// Like use its file size, etc.
-	GetToolTipText((int)nID - 1, strTipText);
+	const int dpi = m_windowDpi != NULL ? m_windowDpi->GetDPI() : 96;
+	m_hoverTip.ApplyAppearance(&m_Font, dpi);
+	GetToolTipText(m_hoverRow, strTipText);
 
 	//Replace the tabs with spaces, the tooltip didn't like the \t s
 	strTipText.Replace(_T("\t"), _T("  "));
+	m_hoverTip.SetPreviewText(strTipText);
 
 	int nLength = strTipText.GetLength() + 2;
 
@@ -1252,7 +1450,7 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
 	if (pNMHDR->code == TTN_NEEDTEXTA)
 	{
 		if (m_pchTip != NULL)
-			delete m_pchTip;
+			delete[] m_pchTip;
 
 		m_pchTip = new TCHAR[nLength];
 		lstrcpyn(m_pchTip, strTipText, nLength - 1);
@@ -1262,7 +1460,7 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
 	else
 	{
 		if (m_pwchTip != NULL)
-			delete m_pwchTip;
+			delete[] m_pwchTip;
 
 		m_pwchTip = new WCHAR[nLength];
 		_mbstowcsz(m_pwchTip, strTipText, nLength - 1);
@@ -1273,7 +1471,7 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
 	if (pNMHDR->code == TTN_NEEDTEXTA)
 	{
 		if (m_pchTip != NULL)
-			delete m_pchTip;
+			delete[] m_pchTip;
 
 		m_pchTip = new TCHAR[nLength];
 		STRNCPY(m_pchTip, strTipText, nLength - 1);
@@ -1283,7 +1481,7 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
 	else
 	{
 		if (m_pwchTip != NULL)
-			delete m_pwchTip;
+			delete[] m_pwchTip;
 
 		m_pwchTip = new WCHAR[nLength];
 		lstrcpyn(m_pwchTip, strTipText, nLength - 1);
@@ -1296,34 +1494,168 @@ BOOL CQListCtrl::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
 	return TRUE;    // message was handled
 }
 
-INT_PTR CQListCtrl::OnToolHitTest(CPoint point, TOOLINFO* pTI) const
+int CQListCtrl::HoverRowFromPoint(CPoint point) const
 {
-	CRect rect;
-	GetClientRect(&rect);
-	if (rect.PtInRect(point))
+	CRect client;
+	GetClientRect(&client);
+	const int count = GetItemCount();
+	if (!client.PtInRect(point) || count <= 0)
+		return -1;
+
+	const int first = max(0, GetTopIndex());
+	const int last = min(count - 1, first + GetCountPerPage());
+	for (int row = first; row <= last; ++row)
 	{
-		if (GetItemCount())
+		CRect item;
+		if (GetItemRect(row, item, LVIR_BOUNDS) && item.PtInRect(point))
+			return row;
+	}
+	return -1;
+}
+
+INT_PTR CQListCtrl::OnToolHitTest(CPoint point, TOOLINFO* info) const
+{
+	const int row = HoverRowFromPoint(point);
+	if (row < 0)
+		return -1;
+	CRect item;
+	if (!GetItemRect(row, item, LVIR_BOUNDS))
+		return -1;
+	info->hwnd = m_hWnd;
+	info->uId = row + 1;
+	info->lpszText = LPSTR_TEXTCALLBACK;
+	info->rect = item;
+	info->uFlags = TTF_TRANSPARENT;
+	return info->uId;
+}
+
+BOOL CQListCtrl::EnableToolTips(BOOL enable)
+{
+	// The default MFC tooltip is shared by unrelated controls on this thread.
+	CListCtrl::EnableToolTips(FALSE);
+	m_hoverEnabled = enable != FALSE;
+	if (!m_hoverEnabled)
+	{
+		ResetHoverTool();
+		if (::IsWindow(m_hoverTip.GetSafeHwnd()))
+			m_hoverTip.Activate(FALSE);
+		return TRUE;
+	}
+	if (!::IsWindow(m_hoverTip.GetSafeHwnd()) &&
+		!m_hoverTip.Create(this, TTS_ALWAYSTIP | TTS_NOPREFIX))
+	{
+		m_hoverEnabled = false;
+		return FALSE;
+	}
+	RefreshHoverAppearance();
+	m_hoverTip.Activate(TRUE);
+	return TRUE;
+}
+
+void CQListCtrl::RefreshHoverAppearance()
+{
+	if (!::IsWindow(m_hoverTip.GetSafeHwnd()))
+		return;
+	const int dpi = m_windowDpi != NULL ? m_windowDpi->GetDPI() : 96;
+	m_hoverTip.ApplyAppearance(&m_Font, dpi);
+	if (m_hoverTimeout != CGetSetOptions::m_tooltipTimeout)
+	{
+		m_hoverTimeout = CGetSetOptions::m_tooltipTimeout;
+		if (m_hoverTimeout < 0)
+			m_hoverTip.SetDelayTime(TTDT_AUTOMATIC, -1);
+		else if (m_hoverTimeout > 0)
+			m_hoverTip.SetDelayTime(TTDT_AUTOPOP, min(m_hoverTimeout, 32000L));
+	}
+	if (m_hoverRow >= 0 && m_hoverTip.IsWindowVisible())
+		m_hoverTip.Update();
+}
+
+void CQListCtrl::RefreshPreviewAppearance()
+{
+	RefreshHoverAppearance();
+	if (VALID_TOOLTIP)
+	{
+		LOGFONT font{};
+		if (m_Font.GetSafeHandle() != NULL && m_Font.GetLogFont(&font))
 		{
-			int nTopIndex = GetTopIndex();
-			int nBottomIndex = nTopIndex + GetCountPerPage();
-			if (nBottomIndex > GetItemCount()) nBottomIndex = GetItemCount();
-			for (int nIndex = nTopIndex; nIndex <= nBottomIndex; nIndex++)
+			if (m_windowDpi != NULL)
+				font.lfHeight = m_windowDpi->UnScale(font.lfHeight);
+			m_pToolTip->SetLogFont(&font, FALSE);
+		}
+		m_pToolTip->RefreshAppearance();
+	}
+}
+
+void CQListCtrl::ResetHoverTool()
+{
+	if (::IsWindow(m_hoverTip.GetSafeHwnd()))
+	{
+		m_hoverTip.Pop();
+		if (m_hoverRow >= 0)
+			m_hoverTip.DelTool(this, 1);
+	}
+	m_hoverRow = -1;
+}
+
+void CQListCtrl::RelayHoverMessage(MSG* message)
+{
+	if (!m_hoverEnabled || !::IsWindow(m_hoverTip.GetSafeHwnd()) ||
+		message->hwnd != GetSafeHwnd())
+		return;
+
+	if (message->message == WM_MOUSEMOVE)
+	{
+		const CPoint point((short)LOWORD(message->lParam), (short)HIWORD(message->lParam));
+		const int row = HoverRowFromPoint(point);
+		if (row != m_hoverRow)
+		{
+			ResetHoverTool();
+			if (row >= 0)
 			{
-				GetItemRect(nIndex, rect, LVIR_BOUNDS);
-				if (rect.PtInRect(point))
-				{
-					pTI->hwnd = m_hWnd;
-					pTI->uId = (UINT)(nIndex + 1);
-					pTI->lpszText = LPSTR_TEXTCALLBACK;
-					pTI->rect = rect;
-					pTI->uFlags = TTF_TRANSPARENT;
-					return pTI->uId;
-				}
+				CRect item, client;
+				GetClientRect(client);
+				if (GetItemRect(row, item, LVIR_BOUNDS) && item.IntersectRect(item, client) &&
+					m_hoverTip.AddTool(this, LPSTR_TEXTCALLBACK, item, 1))
+					m_hoverRow = row;
 			}
 		}
+		if (!m_trackingHoverLeave)
+		{
+			TRACKMOUSEEVENT tracking{ sizeof(TRACKMOUSEEVENT), TME_LEAVE, GetSafeHwnd(), 0 };
+			m_trackingHoverLeave = ::TrackMouseEvent(&tracking) != FALSE;
+		}
+		m_hoverTip.RelayEvent(message);
 	}
+	else if (message->message == WM_LBUTTONDOWN || message->message == WM_RBUTTONDOWN ||
+		message->message == WM_MBUTTONDOWN || message->message == WM_KEYDOWN ||
+		message->message == WM_SYSKEYDOWN || message->message == WM_MOUSEWHEEL ||
+		message->message == WM_MOUSEHWHEEL)
+	{
+		ResetHoverTool();
+	}
+}
 
-	return -1;
+void CQListCtrl::OnMouseLeave()
+{
+	m_trackingHoverLeave = false;
+	ResetHoverTool();
+	CListCtrl::OnMouseLeave();
+}
+
+void CQListCtrl::OnDestroy()
+{
+	ResetHoverTool();
+	if (::IsWindow(m_hoverTip.GetSafeHwnd()))
+		m_hoverTip.DestroyWindow();
+	CListCtrl::OnDestroy();
+}
+
+void CQListCtrl::OnWindowPosChanged(WINDOWPOS* position)
+{
+	if ((position->flags & SWP_NOMOVE) == 0 || (position->flags & SWP_NOSIZE) == 0 ||
+		(position->flags & SWP_HIDEWINDOW) != 0)
+		ResetHoverTool();
+	CListCtrl::OnWindowPosChanged(position);
 }
 
 int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
@@ -1351,6 +1683,7 @@ int CQListCtrl::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
 BOOL CQListCtrl::PreTranslateMessage(MSG* pMsg)
 {
+	RelayHoverMessage(pMsg);
 	CAccel a;
 	if (m_Accels.OnMsg(pMsg, a))
 	{
@@ -1518,6 +1851,7 @@ bool CQListCtrl::ShowFullDescription(bool bFromAuto, bool fromNextPrev)
 		m_pToolTip->GetClipId() == clipId &&
 		::IsWindow(m_toolTipHwnd))
 	{
+		m_pToolTip->RefreshAppearance();
 		return false;
 	}
 
@@ -1843,6 +2177,7 @@ CClipFormatQListCtrl* CQListCtrl::GetItem_CF_RTF_ClipFormat(int nItem)
 
 void CQListCtrl::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 {
+	ResetHoverTool();
 	CListCtrl::OnHScroll(nSBCode, nPos, pScrollBar);
 }
 
@@ -1890,6 +2225,7 @@ void CQListCtrl::LoadDittoCopyBufferHotkeys()
 
 void CQListCtrl::OnKillFocus(CWnd* pNewWnd)
 {
+	ResetHoverTool();
 	CListCtrl::OnKillFocus(pNewWnd);
 
 	//if(FocusOnToolTip() == FALSE)
@@ -1904,8 +2240,15 @@ HWND CQListCtrl::GetToolTipHWnd()
 	return NULL;
 }
 
+BOOL CQListCtrl::SetItemCount(int count)
+{
+	ResetHoverTool();
+	return CListCtrl::SetItemCount(count);
+}
+
 BOOL CQListCtrl::SetItemCountEx(int iCount, DWORD dwFlags /* = 0 */)
 {
+	ResetHoverTool();
 	return CListCtrl::SetItemCountEx(iCount, dwFlags);
 }
 
@@ -2040,10 +2383,12 @@ void CQListCtrl::SetLogFont(LOGFONT& font)
 
 	UpdateHotKeyFont();
 	SetFont(&m_Font);
+	RefreshPreviewAppearance();
 }
 
 void CQListCtrl::OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 {
+	ResetHoverTool();
 	CListCtrl::OnVScroll(nSBCode, nPos, pScrollBar);
 	
 	// Notify parent to update modern scrollbar
@@ -2168,6 +2513,7 @@ void CQListCtrl::SetSearchText(CString text)
 
 void CQListCtrl::HidePopup(bool checkShowPersistant)
 {
+	ResetHoverTool();
 	if (VALID_TOOLTIP)
 	{
 		if (checkShowPersistant == false ||
@@ -2268,6 +2614,8 @@ void CQListCtrl::SetDpiInfo(CDPI* dpi)
 
 	m_stickyImage.Reset();
 	m_stickyImage.LoadStdImageDPI(m_windowDpi->GetDPI(), IDB_STICKY_16_16, IDB_STICKY_20_20, IDB_STICKY_24_24, IDB_STICKY_24_24, IDB_STICKY_32_32, _T("PNG"));
+	ResetHoverTool();
+	RefreshHoverAppearance();
 }
 
 void CQListCtrl::UpdateHotKeyFont()

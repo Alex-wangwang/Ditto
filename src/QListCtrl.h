@@ -81,6 +81,32 @@ public:
 	void DrawStatus(CDC* dc, int x, int y, COLORREF color);
 };
 
+// This list owns its hover tip; MFC's thread tooltip remains unchanged.
+class CQuickPasteHoverTip : public CToolTipCtrl
+{
+public:
+	void ApplyAppearance(CFont* font, int dpi);
+	void SetPreviewText(const CString& text);
+
+protected:
+	virtual LRESULT WindowProc(UINT message, WPARAM wParam, LPARAM lParam);
+
+private:
+	void UpdateWindowShape();
+	void DrawPreviewBorder(HDC dc = NULL, bool clientCoordinates = false);
+	CFont m_previewFont;
+	CString m_previewText;
+	LOGFONT m_sourceFont{};
+	int m_sourceDpi = 96;
+	int m_appliedDpi = 0;
+	bool m_hasSourceFont = false;
+	bool m_applyingAppearance = false;
+	int m_radius = 0;
+	int m_borderWidth = 1;
+	bool m_settingRegion = false;
+	bool m_classicThemeApplied = false;
+};
+
 class CQListCtrl : public CListCtrl
 {
 // Construction
@@ -131,6 +157,9 @@ public:
 	CClipFormatQListCtrl* GetItem_CF_DIB_ClipFormat(int nItem);
 	CClipFormatQListCtrl* GetItem_CF_RTF_ClipFormat(int nItem);
 	void GetToolTipText(int nItem, CString &csText);
+	BOOL EnableToolTips(BOOL enable = TRUE);
+	void RefreshHoverAppearance();
+	void RefreshPreviewAppearance();
 
 	void SetShowTextForFirstTenHotKeys(BOOL show);
 	void SetShowIfClipWasPasted(BOOL val) { m_showIfClipWasPasted = val; }
@@ -139,6 +168,7 @@ public:
 
 	bool PostEventLoadedCheckDescription(int updatedRow);
 	bool ShowFullDescription(bool bFromAuto = false, bool fromNextPrev = false);
+	BOOL SetItemCount(int count);
 	BOOL SetItemCountEx(int iCount, DWORD dwFlags = 0);
 
 	void HidePopup(bool checkShowPersistant);
@@ -185,6 +215,14 @@ protected:
 	WCHAR *m_pwchTip;
 	TCHAR *m_pchTip;
 	void UpdateHotKeyFont();
+	int HoverRowFromPoint(CPoint point) const;
+	void RelayHoverMessage(MSG* message);
+	void ResetHoverTool();
+	CQuickPasteHoverTip m_hoverTip;
+	int m_hoverRow = -1;
+	long m_hoverTimeout = -2;
+	bool m_hoverEnabled = false;
+	bool m_trackingHoverLeave = false;
 	CFont m_hotKeyFont;
 	CSize m_hotKeyDigitSize{ 0, 0 };
 	int m_hotKeyExtraHeight = 0;
@@ -229,6 +267,9 @@ protected:
 	afx_msg BOOL OnToolTipText(UINT id, NMHDR * pNMHDR, LRESULT * pResult);
 	afx_msg void MeasureItem(LPMEASUREITEMSTRUCT lpMeasureItemStruct);
 	afx_msg void OnMouseMove(UINT nFlags, CPoint point);
+	afx_msg void OnMouseLeave();
+	afx_msg void OnDestroy();
+	afx_msg void OnWindowPosChanged(WINDOWPOS* position);
 	DECLARE_MESSAGE_MAP()
 public:
 	afx_msg void OnKillFocus(CWnd* pNewWnd);
