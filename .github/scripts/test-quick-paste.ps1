@@ -16,6 +16,18 @@ using System.Threading;
 public static class QuickPasteProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct ScrollInfo {
+        public uint Size, Mask; public int Minimum, Maximum; public uint Page; public int Position, TrackPosition;
+    }
+    public sealed class ScrollInfoSample {
+        public bool Succeeded; public int Win32Error; public ScrollInfo Info;
+    }
+    [DllImport("user32.dll", SetLastError=true)] static extern bool GetScrollInfo(IntPtr window, int bar, ref ScrollInfo info);
+    public static ScrollInfoSample ReadScrollInfo(IntPtr window, int bar) {
+        ScrollInfo info = new ScrollInfo { Size=(uint)Marshal.SizeOf(typeof(ScrollInfo)), Mask=0x17 };
+        bool succeeded = GetScrollInfo(window, bar, ref info);
+        return new ScrollInfoSample { Succeeded=succeeded, Win32Error=succeeded ? 0 : Marshal.GetLastWin32Error(), Info=info };
+    }
     [StructLayout(LayoutKind.Sequential, CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public struct LogFont {
         public int Height, Width, Escapement, Orientation, Weight;
         public byte Italic, Underline, StrikeOut, CharSet, OutPrecision, ClipPrecision, Quality, PitchAndFamily;
@@ -902,7 +914,6 @@ function Test-ColorStage([IntPtr]$Window, [IntPtr]$List, [string]$Stage, [string
     foreach ($result in $counts) {
         if ($result.exactPixels -lt 3) { throw "Custom color $($result.role) missing in $Stage desktop capture ($($result.exactPixels) exact pixels)" }
     }
-    if ($Stage -eq 'restarted') { Write-ColorProgress 'completed' }
 }
 
 function Wait-ColorListCount([IntPtr]$Window, [IntPtr]$List, [string]$Query, [int]$Expected, [string]$Stage) {
@@ -931,6 +942,45 @@ function Get-ColorEditorState([int]$ProcessId, [IntPtr]$Grid = [IntPtr]::Zero) {
     return [ordered]@{windows=$windows; grid=$Grid.ToInt64(); children=$children}
 }
 
+function Get-ColorControlState([IntPtr]$Window) {
+    $client = [QuickPasteProbe+Rect]::new()
+    $hasClient = [QuickPasteProbe]::GetClientRect($Window, [ref]$client)
+    $origin = [QuickPasteProbe+Point]::new()
+    $hasOrigin = [QuickPasteProbe]::ClientToScreen($Window, [ref]$origin)
+    return [ordered]@{handle=$Window.ToInt64(); id=[QuickPasteProbe]::GetDlgCtrlID($Window);
+        class=[QuickPasteProbe]::WindowClass($Window); visible=[QuickPasteProbe]::IsWindowVisible($Window);
+        rect=(Get-ProbeRect $Window); clientRect=$client; clientRectSucceeded=$hasClient;
+        clientOriginScreen=$origin; clientOriginSucceeded=$hasOrigin}
+}
+
+function Get-ColorScrollDiscovery([IntPtr]$Window, [IntPtr]$List, [bool]$MoveSucceeded) {
+    $popup = Get-ColorControlState $Window
+    $listState = Get-ColorControlState $List
+    $dpi = [QuickPasteProbe]::GetDpiForWindow($Window)
+    $vertical = [QuickPasteProbe]::ReadScrollInfo($List, 1)
+    $overflow = $vertical.Succeeded -and $vertical.Info.Maximum -gt 0 -and $vertical.Info.Page -gt 0 -and
+        $vertical.Info.Page -le $vertical.Info.Maximum
+    $expected = [ordered]@{top=$listState.rect.Top;
+        right=[math]::Min(($popup.clientOriginScreen.X + $popup.clientRect.Right), $listState.rect.Right);
+        bottom=$popup.clientOriginScreen.Y + $popup.clientRect.Bottom - [int][math]::Floor(33 * $dpi / 96 + 0.5);
+        widths=@(8, 12 | ForEach-Object { [int][math]::Floor($_ * $dpi / 96 + 0.5) })}
+    $children = @(for ($child = [QuickPasteProbe]::GetWindow($Window, 5); $child -ne [IntPtr]::Zero; $child = [QuickPasteProbe]::GetWindow($child, 2)) {
+        Get-ColorControlState $child
+    })
+    # CWnd::PreCreateWindow replaces a null child ID with the CWnd pointer.
+    # Identify the overlay by its MFC class, exact layout and real scroll range.
+    $candidates = @($children | Where-Object { $overflow -and $_.visible -and $_.class -like 'Afx:*' -and
+        $_.rect.Top -eq $expected.top -and $_.rect.Right -eq $expected.right -and $_.rect.Bottom -eq $expected.bottom -and
+        ($_.rect.Bottom - $_.rect.Top) -gt 4 * ($_.rect.Right - $_.rect.Left) -and
+        $expected.widths -contains ($_.rect.Right - $_.rect.Left) })
+    return [ordered]@{moveSucceeded=$MoveSucceeded; requestedRect=[ordered]@{left=10; top=10; width=340; height=270};
+        popup=$popup; list=$listState; actualDpi=$dpi; expectedVerticalRect=$expected; verticalOverflow=$overflow;
+        itemCount=[QuickPasteProbe]::SendMessageBounded($List, 0x1004, 0, 0, 'read color scrollbar item count').ToInt32();
+        countPerPage=[QuickPasteProbe]::SendMessageBounded($List, 0x1028, 0, 0, 'read color scrollbar page count').ToInt32();
+        vertical=$vertical; horizontal=[QuickPasteProbe]::ReadScrollInfo($List, 0);
+        candidateCount=$candidates.Count; candidateHandles=@($candidates | ForEach-Object { $_.handle }); children=$children}
+}
+
 function Test-ColorOverrides([IntPtr]$Window, [IntPtr]$List, [string]$Settings) {
     # Select the first synthetic clip and focus the list through its own mouse handler.
     Write-ColorProgress 'select-list'
@@ -950,15 +1000,16 @@ function Test-ColorOverrides([IntPtr]$Window, [IntPtr]$List, [string]$Settings) 
     Write-ColorProgress 'clear-search'
     [QuickPasteProbe]::SendTextBounded($search, '', 'clear synthetic color search')
     Wait-ColorListCount $Window $List '' 12 'clear-search'
-    [void][QuickPasteProbe]::MoveWindow($Window, 10, 10, 340, 270, $true)
+    $moveSucceeded = [QuickPasteProbe]::MoveWindow($Window, 10, 10, 340, 270, $true)
     Start-Sleep -Milliseconds 200
-    $bars = @()
-    for ($child = [QuickPasteProbe]::GetWindow($Window, 5); $child -ne [IntPtr]::Zero; $child = [QuickPasteProbe]::GetWindow($child, 2)) {
-        $rect = Get-ProbeRect $child
-        if ([QuickPasteProbe]::GetDlgCtrlID($child) -eq 0 -and [QuickPasteProbe]::IsWindowVisible($child) -and
-            ($rect.Bottom - $rect.Top) -gt 4 * ($rect.Right - $rect.Left)) { $bars += $child }
+    $discovery = Get-ColorScrollDiscovery $Window $List $moveSucceeded
+    Write-ColorProgress 'scrollbar-discovery' '' $discovery
+    if (!$moveSucceeded -or $discovery.candidateCount -ne 1) {
+        try { Save-ColorProbeImage $Window 'colors-scrollbar-discovery-failed' }
+        catch { Write-Warning "Could not retain the isolated scrollbar discovery screenshot: $($_.Exception.Message)" }
+        throw "Expected one isolated custom-color vertical modern scroll bar; MoveWindow=$moveSucceeded, candidates=$($discovery.candidateCount), items=$($discovery.itemCount), page=$($discovery.countPerPage). See colors-progress.json and colors-scrollbar-discovery-failed.png"
     }
-    if ($bars.Count -ne 1) { throw 'Expected the isolated custom-color vertical modern scroll bar' }
+    $bars = @($discovery.candidateHandles | ForEach-Object { [IntPtr][long]$_ })
     $savedCursor = [QuickPasteProbe]::ReadCursor()
     try {
         # The scrollbar uses TrackMouseEvent. Drive actual enter/leave so its
@@ -1272,29 +1323,42 @@ with sqlite3.connect(sys.argv[1]) as db:
         }
         if ($Name -in 'default', 'square', 'custom-font') { Test-GroupPanel $wnd $list $app.Id $Radius $Name }
         if ($Name -eq 'custom-colors') {
-            Test-ColorOverrides $wnd $list $settings
-            Test-ColorEditing $wnd $list $app.Id $settings
-            Invoke-ProbeCommand $exe '/Exit' $dir
-            if (!$app.WaitForExit(5000)) { throw 'The isolated app did not exit before checking saved color persistence' }
-            $app = Start-Process $exe -ArgumentList '/Disconnect' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
-            $limit = [DateTime]::UtcNow.AddSeconds(15)
-            do {
-                Start-Sleep -Milliseconds 100
-                $main = [regex]::Match((Get-Content -LiteralPath $settings -Raw), '(?m)^MainhWnd=(\d+)')
-                [uint32]$mainOwner = 0
-                if ($main.Success) { [void][QuickPasteProbe]::GetWindowThreadProcessId([IntPtr]([long]$main.Groups[1].Value), [ref]$mainOwner) }
-                if ($app.HasExited -or [DateTime]::UtcNow -gt $limit) { throw 'The isolated app did not restart for the saved marker color check' }
-            } until ($mainOwner -eq $app.Id)
-            Invoke-ProbeCommand $exe '/Open' $dir
-            $limit = [DateTime]::UtcNow.AddSeconds(10)
-            do {
-                Start-Sleep -Milliseconds 100
-                $popups = @([QuickPasteProbe]::ProcessWindows($app.Id) | Where-Object { [QuickPasteProbe]::WindowClass($_) -in 'QPasteClass','QPasteResizeClass' })
-                $ready = $popups.Count -eq 1 -and [QuickPasteProbe]::SendMessage([QuickPasteProbe]::GetDlgItem($popups[0], 0x201), 0x1004, 0, 0).ToInt32() -eq 12
-                if ([DateTime]::UtcNow -gt $limit) { throw 'Restarted isolated popup did not appear' }
-            } until ($ready)
-            $wnd = $popups[0]; $list = [QuickPasteProbe]::GetDlgItem($wnd, 0x201)
-            Test-ColorStage $wnd $list 'restarted' @('ClipPasted')
+            $colorFailures = [Collections.Generic.List[string]]::new()
+            try { Test-ColorOverrides $wnd $list $settings }
+            catch {
+                $colorFailures.Add("overrides: $($_.Exception.Message)")
+                Write-ColorProgress 'overrides-failed' $_.Exception.ToString()
+                Write-Warning "Isolated color overrides failed; continuing the independent native editor and restart checks: $($_.Exception.Message)"
+            }
+            try {
+                Test-ColorEditing $wnd $list $app.Id $settings
+                Invoke-ProbeCommand $exe '/Exit' $dir
+                if (!$app.WaitForExit(5000)) { throw 'The isolated app did not exit before checking saved color persistence' }
+                $app = Start-Process $exe -ArgumentList '/Disconnect' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+                $limit = [DateTime]::UtcNow.AddSeconds(15)
+                do {
+                    Start-Sleep -Milliseconds 100
+                    $main = [regex]::Match((Get-Content -LiteralPath $settings -Raw), '(?m)^MainhWnd=(\d+)')
+                    [uint32]$mainOwner = 0
+                    if ($main.Success) { [void][QuickPasteProbe]::GetWindowThreadProcessId([IntPtr]([long]$main.Groups[1].Value), [ref]$mainOwner) }
+                    if ($app.HasExited -or [DateTime]::UtcNow -gt $limit) { throw 'The isolated app did not restart for the saved marker color check' }
+                } until ($mainOwner -eq $app.Id)
+                Invoke-ProbeCommand $exe '/Open' $dir
+                $limit = [DateTime]::UtcNow.AddSeconds(10)
+                do {
+                    Start-Sleep -Milliseconds 100
+                    $popups = @([QuickPasteProbe]::ProcessWindows($app.Id) | Where-Object { [QuickPasteProbe]::WindowClass($_) -in 'QPasteClass','QPasteResizeClass' })
+                    $ready = $popups.Count -eq 1 -and [QuickPasteProbe]::SendMessage([QuickPasteProbe]::GetDlgItem($popups[0], 0x201), 0x1004, 0, 0).ToInt32() -eq 12
+                    if ([DateTime]::UtcNow -gt $limit) { throw 'Restarted isolated popup did not appear' }
+                } until ($ready)
+                $wnd = $popups[0]; $list = [QuickPasteProbe]::GetDlgItem($wnd, 0x201)
+                Test-ColorStage $wnd $list 'restarted' @('ClipPasted')
+            } catch {
+                $colorFailures.Add("editing-or-restart: $($_.Exception.Message)")
+                Write-ColorProgress 'editing-or-restart-failed' $_.Exception.ToString()
+            }
+            if ($colorFailures.Count) { throw "Isolated custom-color checks failed: $($colorFailures -join '; ')" }
+            Write-ColorProgress 'completed'
         }
         return $rows
     } finally {
