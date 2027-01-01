@@ -2240,10 +2240,10 @@ HWND CQListCtrl::GetToolTipHWnd()
 	return NULL;
 }
 
-BOOL CQListCtrl::SetItemCount(int count)
+void CQListCtrl::SetItemCount(int count)
 {
 	ResetHoverTool();
-	return CListCtrl::SetItemCount(count);
+	CListCtrl::SetItemCount(count);
 }
 
 BOOL CQListCtrl::SetItemCountEx(int iCount, DWORD dwFlags /* = 0 */)

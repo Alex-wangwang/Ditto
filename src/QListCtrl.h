@@ -168,7 +168,7 @@ public:
 
 	bool PostEventLoadedCheckDescription(int updatedRow);
 	bool ShowFullDescription(bool bFromAuto = false, bool fromNextPrev = false);
-	BOOL SetItemCount(int count);
+	void SetItemCount(int count);
 	BOOL SetItemCountEx(int iCount, DWORD dwFlags = 0);
 
 	void HidePopup(bool checkShowPersistant);
