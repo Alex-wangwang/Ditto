@@ -84,6 +84,62 @@ public static class QuickPasteProbe {
         RequireWindow(edits[0], processId, "find native color Edit");
         return edits[0];
     }
+    [StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo {
+        public uint Size, Flags; public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret; public Rect CaretRect;
+    }
+    public sealed class GuiFocusSnapshot {
+        public uint ThreadId, ProcessId; public long ActiveWindow, FocusWindow;
+    }
+    [DllImport("user32.dll", SetLastError=true)] static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
+    [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr window);
+    public static GuiFocusSnapshot ReadGuiFocus(IntPtr window) {
+        uint process; uint thread = GetWindowThreadProcessId(window, out process);
+        if (thread == 0) throw new InvalidOperationException("Cannot read isolated control GUI thread");
+        var info = new GuiThreadInfo { Size=(uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        // This system snapshot never sends a message into the target GUI thread.
+        if (!GetGUIThreadInfo(thread, ref info))
+            throw new InvalidOperationException("Cannot read isolated GUI thread focus; Win32=" + Marshal.GetLastWin32Error());
+        return new GuiFocusSnapshot { ThreadId=thread, ProcessId=process, ActiveWindow=info.Active.ToInt64(), FocusWindow=info.Focus.ToInt64() };
+    }
+    public sealed class FramePixelArea {
+        public string Name; public Rect Rect; public int Area, ExactPixels, MismatchedPixels;
+    }
+    public sealed class SearchFramePixelSample { public FramePixelArea[] Sides, Bands; }
+    static FramePixelArea MeasureFrameArea(byte[] pixels, int stride, int width, int height, string name, Rect area, int color) {
+        int count=CountExactColorRect(pixels,stride,width,height,area,color);
+        int total=(area.Right-area.Left)*(area.Bottom-area.Top);
+        return new FramePixelArea { Name=name, Rect=area, Area=total, ExactPixels=count, MismatchedPixels=total-count };
+    }
+    public static SearchFramePixelSample MeasureSearchFramePixels(byte[] pixels, int stride, int width, int height, Rect outer, Rect client, int border, int borderColor, int bandColor) {
+        if (border < 1 || outer.Left < 0 || outer.Top < 0 || outer.Right > width || outer.Bottom > height ||
+            outer.Right-outer.Left <= 2*border || outer.Bottom-outer.Top <= 2*border ||
+            client.Left != outer.Left+border || client.Right != outer.Right-border ||
+            client.Top < outer.Top+border || client.Bottom > outer.Bottom-border || client.Bottom <= client.Top)
+            throw new InvalidOperationException("Invalid complete search frame/client geometry");
+        var sides=new List<FramePixelArea>(); var bands=new List<FramePixelArea>();
+        sides.Add(MeasureFrameArea(pixels,stride,width,height,"top",new Rect { Left=outer.Left,Top=outer.Top,Right=outer.Right,Bottom=outer.Top+border },borderColor));
+        sides.Add(MeasureFrameArea(pixels,stride,width,height,"right",new Rect { Left=outer.Right-border,Top=outer.Top+border,Right=outer.Right,Bottom=outer.Bottom-border },borderColor));
+        sides.Add(MeasureFrameArea(pixels,stride,width,height,"bottom",new Rect { Left=outer.Left,Top=outer.Bottom-border,Right=outer.Right,Bottom=outer.Bottom },borderColor));
+        sides.Add(MeasureFrameArea(pixels,stride,width,height,"left",new Rect { Left=outer.Left,Top=outer.Top+border,Right=outer.Left+border,Bottom=outer.Bottom-border },borderColor));
+        if (client.Top > outer.Top+border) bands.Add(MeasureFrameArea(pixels,stride,width,height,"top",new Rect { Left=client.Left,Top=outer.Top+border,Right=client.Right,Bottom=client.Top },bandColor));
+        if (client.Bottom < outer.Bottom-border) bands.Add(MeasureFrameArea(pixels,stride,width,height,"bottom",new Rect { Left=client.Left,Top=client.Bottom,Right=client.Right,Bottom=outer.Bottom-border },bandColor));
+        return new SearchFramePixelSample { Sides=sides.ToArray(), Bands=bands.ToArray() };
+    }
+    public sealed class SearchFrameClipSample { public int ParentRegionType, SearchRegionType, SampledPixels, ClippedPixels; }
+    public static SearchFrameClipSample CheckSearchFrameClipping(IntPtr popup, IntPtr search, Rect popupBounds, Rect searchBounds, FramePixelArea[] areas) {
+        IntPtr parentRegion=CreateRectRgn(0,0,0,0), searchRegion=CreateRectRgn(0,0,0,0);
+        try {
+            var sample=new SearchFrameClipSample { ParentRegionType=GetWindowRgn(popup,parentRegion), SearchRegionType=GetWindowRgn(search,searchRegion) };
+            foreach (var area in areas) for (int y=area.Rect.Top;y<area.Rect.Bottom;y++) for (int x=area.Rect.Left;x<area.Rect.Right;x++) {
+                sample.SampledPixels++;
+                int screenX=popupBounds.Left+x, screenY=popupBounds.Top+y;
+                if ((sample.ParentRegionType>0 && !PtInRegion(parentRegion,x,y)) ||
+                    (sample.SearchRegionType>0 && !PtInRegion(searchRegion,screenX-searchBounds.Left,screenY-searchBounds.Top))) sample.ClippedPixels++;
+            }
+            return sample;
+        } finally { DeleteObject(parentRegion);DeleteObject(searchRegion); }
+    }
+
     public sealed class ColorValueTarget {
         public Rect Swatch; public int ExactPixels, CandidateCount; public Point GridClientPoint;
     }
@@ -318,7 +374,7 @@ public static class QuickPasteProbe {
     public sealed class DesktopFrame {
         public long ElapsedMs; public int WindowWidth, WindowHeight, Edges;
         public int WindowEdges, NonClientEdges, BottomEdges; public byte[] WindowPixels;
-        public int WindowStride; public byte[] WindowNativePixels;
+        public int WindowStride; public byte[] WindowNativePixels; public Rect WindowBounds;
         public int Width = 192, Height = 144; public byte[] Pixels;
     }
     public sealed class DragInputStep {
@@ -409,6 +465,7 @@ public static class QuickPasteProbe {
         if (!GetWindowRect(window, out bounds) || !GetWindowRect(list, out listBounds) ||
             !GetClientRect(window, out client) || !ClientToScreen(window, ref origin))
             throw new InvalidOperationException("Cannot locate whole-window desktop sample regions");
+        frame.WindowBounds = bounds;
         int width = bounds.Right - bounds.Left, height = bounds.Bottom - bounds.Top, stride = (width * 3 + 3) & ~3;
         BitmapInfo nativeInfo = new BitmapInfo { Size = 40, Width = width, Height = -height, Planes = 1, BitCount = 24 };
         BitmapInfo previewInfo = new BitmapInfo { Size = 40, Width = 192, Height = -256, Planes = 1, BitCount = 24 };
@@ -1002,10 +1059,79 @@ function Save-ColorProbeImage([IntPtr]$Window, [string]$Name) {
     } finally { $image.Dispose() }
 }
 
+function Get-SearchFrameSnapshot([IntPtr]$Window) {
+    $search = [QuickPasteProbe]::GetDlgItem($Window, 0x202)
+    $focus = [QuickPasteProbe]::ReadGuiFocus($search)
+    [QuickPasteProbe]::RequireWindow($Window, $focus.ProcessId, 'inspect search frame parent')
+    [QuickPasteProbe]::RequireWindow($search, $focus.ProcessId, 'inspect search frame child')
+    if ([QuickPasteProbe]::GetParent($search) -ne $Window) { throw 'Search frame is not a direct popup child' }
+    return [ordered]@{popup=(Get-ColorControlState $Window); search=(Get-ColorControlState $search); focus=$focus;
+        textLength=([QuickPasteProbe]::ReadTextBounded($search, 'inspect search frame text')).Length; actualDpi=[QuickPasteProbe]::GetDpiForWindow($search)}
+}
+
+function Test-SearchFramePixels($Sample, $Before, $After, [IntPtr]$Window, [IntPtr]$List, [string]$Stage) {
+    $focused = $Stage -ne 'focused'
+    $expectedTextLength = if ($Stage -eq 'search') { 7 } else { 0 }
+    $expectedFocus = if ($focused) { $Before.search.handle } else { $List.ToInt64() }
+    # The custom-colors fixture explicitly selects CTheme::Load's (Default) branch.
+    # These expectations are independent of the list cache and desktop pixels.
+    $background = 0xF0F0F0
+    $borderColor = if ($focused) { 0x3C64D2 } else { $background }
+    $bandColor = if ($focused) { 0xFFFFFF } else { $background }
+    $dpi = $Before.actualDpi
+    $border = [int][math]::Floor($dpi / 96.0 + 0.5)
+    $outer = [QuickPasteProbe+Rect]::new()
+    $outer.Left = $Before.search.rect.Left - $Before.popup.rect.Left
+    $outer.Top = $Before.search.rect.Top - $Before.popup.rect.Top
+    $outer.Right = $Before.search.rect.Right - $Before.popup.rect.Left
+    $outer.Bottom = $Before.search.rect.Bottom - $Before.popup.rect.Top
+    $client = [QuickPasteProbe+Rect]::new()
+    $client.Left = $Before.search.clientOriginScreen.X - $Before.popup.rect.Left
+    $client.Top = $Before.search.clientOriginScreen.Y - $Before.popup.rect.Top
+    $client.Right = $client.Left + $Before.search.clientRect.Right
+    $client.Bottom = $client.Top + $Before.search.clientRect.Bottom
+    $pixels = [QuickPasteProbe]::MeasureSearchFramePixels($Sample.WindowNativePixels, $Sample.WindowStride, $Sample.WindowWidth, $Sample.WindowHeight, $outer, $client, $border, $borderColor, $bandColor)
+    $areas = @($pixels.Sides) + @($pixels.Bands)
+    $clipping = [QuickPasteProbe]::CheckSearchFrameClipping($Window, [IntPtr][long]$Before.search.handle, $Sample.WindowBounds, $Before.search.rect, $areas)
+    $listBackground = [QuickPasteProbe]::SendMessageBounded($List, 0x1000, 0, 0, 'cross-check default theme list background').ToInt32()
+    $consistent = ($Before | ConvertTo-Json -Depth 6 -Compress) -ceq ($After | ConvertTo-Json -Depth 6 -Compress)
+    $errors = [Collections.Generic.List[string]]::new()
+    if (!$consistent) { $errors.Add('Search geometry/focus changed during the desktop sample') }
+    if (($Before.popup.rect | ConvertTo-Json -Compress) -cne ($Sample.WindowBounds | ConvertTo-Json -Compress)) { $errors.Add('Desktop capture bounds differ from the inspected popup') }
+    if ($dpi -lt 96 -or $Before.search.class -ne 'Edit' -or !$Before.search.visible -or
+        !$Before.search.clientRectSucceeded -or !$Before.search.clientOriginSucceeded) { $errors.Add('Invalid search window/client/DPI state') }
+    if ($Before.focus.FocusWindow -ne $expectedFocus -or $Before.focus.ActiveWindow -ne $Window.ToInt64() -or $Before.textLength -ne $expectedTextLength) { $errors.Add('Unexpected actual GUI focus or search text length') }
+    if ($Before.focus.ThreadId -ne $Before.search.threadId -or $Before.focus.ThreadId -ne $Before.popup.threadId -or
+        $Before.focus.ProcessId -ne $Before.search.processId -or $Before.focus.ProcessId -ne $Before.popup.processId) { $errors.Add('GUI focus snapshot is not bound to the popup/search thread and process') }
+    if ($listBackground -ne $background) { $errors.Add('List cache differs from the independent default-theme background') }
+    if ($clipping.ParentRegionType -le 0 -or $clipping.SearchRegionType -le 0 -or $clipping.ClippedPixels -ne 0) { $errors.Add('Complete search frame/NC bands are not visible in the actual window regions') }
+    $sampled = [int](($areas | Measure-Object -Property Area -Sum).Sum)
+    $exact = [int](($areas | Measure-Object -Property ExactPixels -Sum).Sum)
+    if ($sampled -le 0 -or $exact -ne $sampled -or $clipping.SampledPixels -ne $sampled) { $errors.Add('Search frame or nonclient-band pixels differ from the expected colors') }
+    return [ordered]@{passed=($errors.Count -eq 0); error=($errors -join '; '); capture='Same actual desktop sample as colors stage';
+        captureWidth=$Sample.WindowWidth; captureHeight=$Sample.WindowHeight; actualDpi=$dpi; borderPixels=$border;
+        expectedFocused=$focused; expectedFocusWindow=$expectedFocus; expectedTextLength=$expectedTextLength;
+        expectedBorderColorRef=$borderColor; expectedBandColorRef=$bandColor; theme='(Default)'; themeBackgroundColorRef=$background; listBackgroundColorRef=$listBackground;
+        before=$Before; after=$After; snapshotConsistent=$consistent; rectInCapture=$outer; clientRectInCapture=$client;
+        sides=@($pixels.Sides); bands=@($pixels.Bands); sampledPixels=$sampled; exactPixels=$exact; mismatchedPixels=($sampled-$exact);
+        clippedPixels=$clipping.ClippedPixels; clipping=$clipping}
+}
+
+
 function Test-ColorStage([IntPtr]$Window, [IntPtr]$List, [string]$Stage, [string[]]$Roles) {
     Write-ColorProgress "capture-$Stage"
     Start-Sleep -Milliseconds 120
+    $checkFrame = $Stage -in 'focused','inactive','search','scroll','scroll-hover'
+    $frameBefore, $frameAfter, $frameError, $searchFrame = $null, $null, $null, $null
+    if ($checkFrame) {
+        try { $frameBefore = Get-SearchFrameSnapshot $Window }
+        catch { $frameError = $_.Exception.ToString() }
+    }
     $sample = [QuickPasteProbe]::CaptureWindowColors($Window, $List)
+    if ($checkFrame) {
+        try { $frameAfter = Get-SearchFrameSnapshot $Window }
+        catch { $frameError = "$frameError; $($_.Exception)" }
+    }
     $image = [Drawing.Bitmap]::new($sample.WindowWidth, $sample.WindowHeight, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
     try {
         $locked = $image.LockBits([Drawing.Rectangle]::new(0, 0, $image.Width, $image.Height), [Drawing.Imaging.ImageLockMode]::WriteOnly, $image.PixelFormat)
@@ -1020,11 +1146,22 @@ function Test-ColorStage([IntPtr]$Window, [IntPtr]$List, [string]$Stage, [string
         $count = [QuickPasteProbe]::CountExactColor($sample.WindowNativePixels, $sample.WindowStride, $sample.WindowWidth, $sample.WindowHeight, $color)
         $counts += [ordered]@{role=$role; key="UiColor$role"; rgb=$rgb; colorRef=$color; exactPixels=$count}
     }
-    $script:probeResults.Add([ordered]@{name="colors-$Stage"; actualDpi=[QuickPasteProbe]::GetDpiForWindow($Window);
-        capture='Actual desktop window pixels, masked by its window region'; configuredColors=16; colors=$counts})
-    foreach ($result in $counts) {
-        if ($result.exactPixels -lt 3) { throw "Custom color $($result.role) missing in $Stage desktop capture ($($result.exactPixels) exact pixels)" }
+    $result = [ordered]@{name="colors-$Stage"; actualDpi=[QuickPasteProbe]::GetDpiForWindow($Window);
+        capture='Actual desktop window pixels, masked by its window region'; configuredColors=16; colors=$counts}
+    if ($checkFrame) {
+        try {
+            if ($frameError) { throw $frameError }
+            $searchFrame = Test-SearchFramePixels $sample $frameBefore $frameAfter $Window $List $Stage
+        } catch { $searchFrame = [ordered]@{passed=$false; error=$_.Exception.ToString(); before=$frameBefore; after=$frameAfter} }
+        $result.searchFrame = $searchFrame
+        Write-ColorProgress "$Stage-search-frame" '' $searchFrame
     }
+    $script:probeResults.Add($result)
+    if ($checkFrame) { Save-ProbeCheckpoint }
+    foreach ($colorResult in $counts) {
+        if ($colorResult.exactPixels -lt 3) { throw "Custom color $($colorResult.role) missing in $Stage desktop capture ($($colorResult.exactPixels) exact pixels)" }
+    }
+    if ($checkFrame -and !$searchFrame.passed) { throw "Complete search frame failed in $Stage desktop capture: $($searchFrame.error)" }
 }
 
 function Wait-ColorListCount([IntPtr]$Window, [IntPtr]$List, [string]$Query, [int]$Expected, [string]$Stage) {
@@ -1054,11 +1191,13 @@ function Get-ColorEditorState([int]$ProcessId, [IntPtr]$Grid = [IntPtr]::Zero) {
 }
 
 function Get-ColorControlState([IntPtr]$Window) {
+    [uint32]$processId = 0
+    $threadId = [QuickPasteProbe]::GetWindowThreadProcessId($Window, [ref]$processId)
     $client = [QuickPasteProbe+Rect]::new()
     $hasClient = [QuickPasteProbe]::GetClientRect($Window, [ref]$client)
     $origin = [QuickPasteProbe+Point]::new()
     $hasOrigin = [QuickPasteProbe]::ClientToScreen($Window, [ref]$origin)
-    return [ordered]@{handle=$Window.ToInt64(); id=[QuickPasteProbe]::GetDlgCtrlID($Window);
+    return [ordered]@{handle=$Window.ToInt64(); id=[QuickPasteProbe]::GetDlgCtrlID($Window); threadId=$threadId; processId=$processId;
         class=[QuickPasteProbe]::WindowClass($Window); visible=[QuickPasteProbe]::IsWindowVisible($Window);
         rect=(Get-ProbeRect $Window); clientRect=$client; clientRectSucceeded=$hasClient;
         clientOriginScreen=$origin; clientOriginSucceeded=$hasOrigin}
@@ -1093,6 +1232,7 @@ function Get-ColorScrollDiscovery([IntPtr]$Window, [IntPtr]$List, [bool]$MoveSuc
 }
 
 function Test-ColorOverrides([IntPtr]$Window, [IntPtr]$List, [string]$Settings) {
+    if ((Get-Content -LiteralPath $Settings -Raw) -notmatch '(?m)^Theme2=\(Default\)\r?$') { throw 'Expected the explicit default-theme color fixture' }
     # Select the first synthetic clip and focus the list through its own mouse handler.
     Write-ColorProgress 'select-list'
     [QuickPasteProbe]::PostClick($List, 100, 10)
@@ -1693,7 +1833,7 @@ try {
     [void](Invoke-ProbeScenario 'caption-top-native-scrollbar' 24 @('QuickPasteCornerRadius=24', 'CaptionPos=4', 'UseModernScrollBar=0', 'ShowScrollBar=1'))
     [void](Invoke-ProbeScenario 'custom-font' 12 @('[DisplayFont6]', 'FaceName=Consolas', 'Height=-20', 'Weight=500', 'CharSet=1', 'Quality=5'))
     [void](Invoke-ProbeScenario 'colored-theme' 12 @('Theme2=Selenized Dark', 'ShowScrollBar=1'))
-    $colorOptions = @('ShowScrollBar=1', 'ShowIfClipWasPasted=1', 'FindAsYouType=1')
+    $colorOptions = @('Theme2=(Default)', 'ShowScrollBar=1', 'ShowIfClipWasPasted=1', 'FindAsYouType=1')
     foreach ($role in $script:uiColorRgb.Keys) {
         $rgb = $script:uiColorRgb[$role]
         $color = [int]$rgb[0] -bor ([int]$rgb[1] -shl 8) -bor ([int]$rgb[2] -shl 16)

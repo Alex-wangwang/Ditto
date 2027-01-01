@@ -970,10 +970,11 @@ void CQPasteWnd::MoveControls()
 	}
 	UpdateControlRegions();
 	m_movingControls = false;
-	// Repaint completed layouts. Child buffers supply their own backgrounds;
-	// never erase the whole tree between two live resize frames.
+	// Repaint completed layouts, including each moved child's nonclient area.
+	// SWP_NOREDRAW also suppresses the search edit's centered border strips.
+	// Queue the frame with the client paint without erasing or drawing now.
 	for (CWnd* control : repaint)
-		control->Invalidate(FALSE);
+		control->RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_NOCHILDREN | RDW_NOERASE);
 	m_lstHeader.Invalidate(FALSE); // Also repairs areas exposed by a hidden overlay.
 	if (CGetSetOptions::m_useModernScrollBar)
 	{
