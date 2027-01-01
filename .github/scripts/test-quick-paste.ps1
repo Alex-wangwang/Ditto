@@ -40,6 +40,28 @@ public static class QuickPasteProbe {
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr SendText(IntPtr hwnd, int msg, IntPtr wp, string text);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW", SetLastError=true)]
+    static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW", SetLastError=true)]
+    static extern IntPtr SendTextTimeout(IntPtr hwnd, int msg, IntPtr wp, string text, uint flags, uint timeout, out IntPtr result);
+    public static IntPtr SendMessageBounded(IntPtr window, int message, IntPtr wp, IntPtr lp, string operation) {
+        IntPtr result;
+        if (SendMessageTimeout(window, message, wp, lp, 0x23, 2000, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("Timed out or failed during " + operation + "; WM=" + message.ToString("X") + ", HWND=" + window + ", Win32=" + Marshal.GetLastWin32Error());
+        return result;
+    }
+    public static void SendTextBounded(IntPtr window, string text, string operation) {
+        IntPtr result;
+        if (SendTextTimeout(window, 0xC, IntPtr.Zero, text, 0x23, 2000, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("Timed out or failed during " + operation + "; HWND=" + window + ", Win32=" + Marshal.GetLastWin32Error());
+    }
+    public static void PostClick(IntPtr window, int x, int y) {
+        IntPtr point = (IntPtr)((y << 16) | (x & 0xffff));
+        // A native control can pump a mouse-tracking loop inside button-down.
+        // Queue the matching button-up before waiting for any control response.
+        if (!PostMessage(window, 0x201, (IntPtr)1, point) || !PostMessage(window, 0x202, IntPtr.Zero, point))
+            throw new InvalidOperationException("Cannot queue a complete isolated-control click");
+    }
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool paint);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr hwnd, string name);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -772,7 +794,29 @@ function Test-DesktopResize([IntPtr]$Window, [IntPtr]$List, [string]$Name) {
     }
 }
 
+function Write-ColorProgress([string]$Stage, [string]$Failure = '') {
+    Write-Host "Isolated color check: $Stage"
+    if ($null -eq $script:colorProgress) { $script:colorProgress = [Collections.Generic.List[object]]::new() }
+    $script:colorProgress.Add([ordered]@{stage=$Stage; utc=[DateTime]::UtcNow.ToString('o')})
+    [ordered]@{completed=($Stage -eq 'completed'); lastStage=$Stage; error=$(if ($Failure) { $Failure } else { $null }); stages=@($script:colorProgress.ToArray())} |
+        ConvertTo-Json -Depth 5 | Set-Content -LiteralPath 'checks/colors-progress.json' -Encoding utf8
+}
+
+function Save-ColorProbeImage([IntPtr]$Window, [string]$Name) {
+    # Read the disposable runner desktop without synchronous WM_PRINT/PrintWindow.
+    # A modal or unresponsive control must not block retention of diagnostics.
+    $sample = [QuickPasteProbe]::CaptureWindowColors($Window, $Window)
+    $image = [Drawing.Bitmap]::new($sample.WindowWidth, $sample.WindowHeight, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    try {
+        $locked = $image.LockBits([Drawing.Rectangle]::new(0, 0, $image.Width, $image.Height), [Drawing.Imaging.ImageLockMode]::WriteOnly, $image.PixelFormat)
+        try { [Runtime.InteropServices.Marshal]::Copy($sample.WindowNativePixels, 0, $locked.Scan0, $sample.WindowNativePixels.Length) }
+        finally { $image.UnlockBits($locked) }
+        $image.Save((Join-Path $PWD "checks/$Name.png"), [Drawing.Imaging.ImageFormat]::Png)
+    } finally { $image.Dispose() }
+}
+
 function Test-ColorStage([IntPtr]$Window, [IntPtr]$List, [string]$Stage, [string[]]$Roles) {
+    Write-ColorProgress "capture-$Stage"
     Start-Sleep -Milliseconds 120
     $sample = [QuickPasteProbe]::CaptureWindowColors($Window, $List)
     $image = [Drawing.Bitmap]::new($sample.WindowWidth, $sample.WindowHeight, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
@@ -794,30 +838,33 @@ function Test-ColorStage([IntPtr]$Window, [IntPtr]$List, [string]$Stage, [string
     foreach ($result in $counts) {
         if ($result.exactPixels -lt 3) { throw "Custom color $($result.role) missing in $Stage desktop capture ($($result.exactPixels) exact pixels)" }
     }
+    if ($Stage -eq 'restarted') { Write-ColorProgress 'completed' }
 }
 
 function Test-ColorOverrides([IntPtr]$Window, [IntPtr]$List, [string]$Settings) {
     # Select the first synthetic clip and focus the list through its own mouse handler.
-    [void][QuickPasteProbe]::SendMessage($List, 0x201, 1, 0x000A0064)
-    [void][QuickPasteProbe]::SendMessage($List, 0x202, 0, 0x000A0064)
+    Write-ColorProgress 'select-list'
+    [QuickPasteProbe]::PostClick($List, 100, 10)
     Test-ColorStage $Window $List 'focused' @('ClipPasted','SelectedBG','SelectedText','IndexDivider','StarIcon','StickyIcon','ShortcutIcon','GroupIcon','InGroupIcon')
     $search = [QuickPasteProbe]::GetDlgItem($Window, 0x202)
-    [void][QuickPasteProbe]::SendMessage($search, 0x201, 1, 0x000A001E)
-    [void][QuickPasteProbe]::SendMessage($search, 0x202, 0, 0x000A001E)
+    Write-ColorProgress 'focus-search'
+    [QuickPasteProbe]::PostClick($search, 30, 10)
     Test-ColorStage $Window $List 'inactive' @('InactiveSelectedBG','InactiveSelectedText','SearchFocusBorder')
-    [void][QuickPasteProbe]::SendText($search, 0xC, 0, 'notes')
+    Write-ColorProgress 'search-notes'
+    [QuickPasteProbe]::SendTextBounded($search, 'notes', 'set synthetic color search')
     $limit = [DateTime]::UtcNow.AddSeconds(8)
     do {
         Start-Sleep -Milliseconds 100
         if ([DateTime]::UtcNow -gt $limit) { throw 'Custom-color synthetic search did not finish' }
-    } until ([QuickPasteProbe]::SendMessage($List, 0x1004, 0, 0).ToInt32() -eq 1)
+    } until ([QuickPasteProbe]::SendMessageBounded($List, 0x1004, 0, 0, 'read synthetic color search count').ToInt32() -eq 1)
     Test-ColorStage $Window $List 'search' @('SearchMatch','SearchFocusBorder')
-    [void][QuickPasteProbe]::SendText($search, 0xC, 0, '')
+    Write-ColorProgress 'clear-search'
+    [QuickPasteProbe]::SendTextBounded($search, '', 'clear synthetic color search')
     $limit = [DateTime]::UtcNow.AddSeconds(8)
     do {
         Start-Sleep -Milliseconds 100
         if ([DateTime]::UtcNow -gt $limit) { throw 'Clearing custom-color synthetic search did not restore the list' }
-    } until ([QuickPasteProbe]::SendMessage($List, 0x1004, 0, 0).ToInt32() -eq 12)
+    } until ([QuickPasteProbe]::SendMessageBounded($List, 0x1004, 0, 0, 'read synthetic color search count').ToInt32() -eq 12)
     [void][QuickPasteProbe]::MoveWindow($Window, 10, 10, 340, 270, $true)
     Start-Sleep -Milliseconds 200
     $bars = @()
@@ -827,9 +874,11 @@ function Test-ColorOverrides([IntPtr]$Window, [IntPtr]$List, [string]$Settings) 
             ($rect.Bottom - $rect.Top) -gt 4 * ($rect.Right - $rect.Left)) { $bars += $child }
     }
     if ($bars.Count -ne 1) { throw 'Expected the isolated custom-color vertical modern scroll bar' }
-    [void][QuickPasteProbe]::SendMessage($bars[0], 0x2A3, 0, 0) # WM_MOUSELEAVE
+    Write-ColorProgress 'scroll-normal'
+    [void][QuickPasteProbe]::SendMessageBounded($bars[0], 0x2A3, 0, 0, 'leave custom-color scrollbar') # WM_MOUSELEAVE
     Test-ColorStage $Window $List 'scroll' @('ScrollThumb','ScrollTrack')
-    [void][QuickPasteProbe]::SendMessage($bars[0], 0x200, 0, 0x00010001) # WM_MOUSEMOVE
+    Write-ColorProgress 'scroll-hover'
+    [void][QuickPasteProbe]::SendMessageBounded($bars[0], 0x200, 0, 0x00010001, 'hover custom-color scrollbar') # WM_MOUSEMOVE
     Test-ColorStage $Window $List 'scroll-hover' @('ScrollThumbHover','ScrollTrack')
     $text = Get-Content -LiteralPath $Settings -Raw
     foreach ($role in $script:uiColorRgb.Keys) {
@@ -840,6 +889,8 @@ function Test-ColorOverrides([IntPtr]$Window, [IntPtr]$List, [string]$Settings) 
 }
 
 function Edit-ProbePastedColor([IntPtr]$Popup, [int]$ProcessId, [string]$Hex, [bool]$Save) {
+    $stage = if ($Save) { 'commit' } else { 'cancel' }
+    Write-ColorProgress "editor-$stage-open-options"
     [void][QuickPasteProbe]::PostMessage($Popup, 0x111, 32805, 0)
     $limit = [DateTime]::UtcNow.AddSeconds(10)
     $options, $advancedButton = [IntPtr]::Zero, [IntPtr]::Zero
@@ -851,6 +902,7 @@ function Edit-ProbePastedColor([IntPtr]$Popup, [int]$ProcessId, [string]$Hex, [b
         }
         if ([DateTime]::UtcNow -gt $limit) { throw 'Options did not open for the marker color editor test' }
     } until ($advancedButton -ne [IntPtr]::Zero)
+    Write-ColorProgress "editor-$stage-open-advanced"
     [void][QuickPasteProbe]::PostMessage($advancedButton, 0xF5, 0, 0)
     $limit = [DateTime]::UtcNow.AddSeconds(10)
     $dialog = [IntPtr]::Zero
@@ -865,7 +917,8 @@ function Edit-ProbePastedColor([IntPtr]$Popup, [int]$ProcessId, [string]$Hex, [b
     try {
         $filter = [QuickPasteProbe]::GetDlgItem($dialog, 5001)
         $grid = [QuickPasteProbe]::GetDlgItem($dialog, 2121)
-        [void][QuickPasteProbe]::SendText($filter, 0xC, 0, 'Pasted indicator')
+        Write-ColorProgress "editor-$stage-filter"
+        [QuickPasteProbe]::SendTextBounded($filter, 'Pasted indicator', 'filter the native color property')
         Start-Sleep -Milliseconds 120
         [void][QuickPasteProbe]::PostMessage($dialog, 0x28, $grid, 1) # WM_NEXTDLGCTL assigns real focus in the dialog thread.
         Start-Sleep -Milliseconds 80
@@ -883,12 +936,13 @@ function Edit-ProbePastedColor([IntPtr]$Popup, [int]$ProcessId, [string]$Hex, [b
             $edit = [QuickPasteProbe]::FindVisibleEdit($grid)
         }
         if ($edit -eq [IntPtr]::Zero) {
-            (Save-ProbeImage $dialog 'colors-edit-unavailable').Dispose()
+            Save-ColorProbeImage $dialog 'colors-edit-unavailable'
             throw 'The native MFC marker color editor did not expose an in-place Edit; see colors-edit-unavailable.png'
         }
-        [void][QuickPasteProbe]::SendText($edit, 0xC, 0, $Hex)
-        $stage = if ($Save) { 'commit' } else { 'cancel' }
-        (Save-ProbeImage $dialog "colors-edit-$stage").Dispose()
+        Write-ColorProgress "editor-$stage-enter-hex"
+        [QuickPasteProbe]::SendTextBounded($edit, $Hex, 'enter native marker color hex')
+        Save-ColorProbeImage $dialog "colors-edit-$stage"
+        Write-ColorProgress "editor-$stage-close"
         # CAdvGeneral::OnOK calls EndEditItem, so this exercises the actual
         # CMFCPropertyGridColorProperty parser and ordinary persistence path.
         [void][QuickPasteProbe]::PostMessage($dialog, 0x111, $(if ($Save) { 1 } else { 2 }), 0)
@@ -905,6 +959,7 @@ function Edit-ProbePastedColor([IntPtr]$Popup, [int]$ProcessId, [string]$Hex, [b
 }
 
 function Test-ColorEditing([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [string]$Settings) {
+    Write-ColorProgress 'editing-cancel-and-save'
     $before = [regex]::Match((Get-Content -LiteralPath $Settings -Raw), '(?m)^UiColorClipPasted=(-?\d+)').Groups[1].Value
     Edit-ProbePastedColor $Popup $ProcessId '1A5BCD' $false
     $cancelled = [regex]::Match((Get-Content -LiteralPath $Settings -Raw), '(?m)^UiColorClipPasted=(-?\d+)').Groups[1].Value
@@ -1036,6 +1091,17 @@ function Test-GroupPanel([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [int]$R
     }
 }
 
+function Invoke-ProbeCommand([string]$Exe, [string]$Argument, [string]$Directory) {
+    $command = Start-Process $Exe -ArgumentList $Argument -WorkingDirectory $Directory -WindowStyle Hidden -PassThru
+    try {
+        if (!$command.WaitForExit(10000)) { throw "Isolated Ditto command $Argument did not return within 10 seconds" }
+        if ($command.ExitCode -ne 0) { throw "Isolated Ditto command $Argument exited with $($command.ExitCode)" }
+    } finally {
+        if (!$command.HasExited) { $command.Kill(); [void]$command.WaitForExit(5000) }
+        $command.Dispose()
+    }
+}
+
 function Test-QuickPaste([string]$Name, [int]$Radius, [string[]]$Options) {
     $dir = Join-Path $env:RUNNER_TEMP ("ditto-" + [guid]::NewGuid())
     Copy-Item -LiteralPath 'dist/Ditto' -Destination $dir -Recurse
@@ -1074,7 +1140,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         db.execute('UPDATE Main SET lParentID=1001 WHERE mText=?', ('Meeting agenda',))
 '@ | python - $db $Name
         if ($LASTEXITCODE -ne 0) { throw 'Failed to create test rows' }
-        Start-Process $exe -ArgumentList '/Open' -WorkingDirectory $dir -WindowStyle Hidden -Wait
+        Invoke-ProbeCommand $exe '/Open' $dir
         $limit = [DateTime]::UtcNow.AddSeconds(15)
         do {
             Start-Sleep -Milliseconds 150
@@ -1108,7 +1174,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         if ($Name -eq 'custom-colors') {
             Test-ColorOverrides $wnd $list $settings
             Test-ColorEditing $wnd $list $app.Id $settings
-            Start-Process $exe -ArgumentList '/Exit' -WorkingDirectory $dir -WindowStyle Hidden -Wait
+            Invoke-ProbeCommand $exe '/Exit' $dir
             if (!$app.WaitForExit(5000)) { throw 'The isolated app did not exit before checking saved color persistence' }
             $app = Start-Process $exe -ArgumentList '/Disconnect' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
             $limit = [DateTime]::UtcNow.AddSeconds(15)
@@ -1119,7 +1185,7 @@ with sqlite3.connect(sys.argv[1]) as db:
                 if ($main.Success) { [void][QuickPasteProbe]::GetWindowThreadProcessId([IntPtr]([long]$main.Groups[1].Value), [ref]$mainOwner) }
                 if ($app.HasExited -or [DateTime]::UtcNow -gt $limit) { throw 'The isolated app did not restart for the saved marker color check' }
             } until ($mainOwner -eq $app.Id)
-            Start-Process $exe -ArgumentList '/Open' -WorkingDirectory $dir -WindowStyle Hidden -Wait
+            Invoke-ProbeCommand $exe '/Open' $dir
             $limit = [DateTime]::UtcNow.AddSeconds(10)
             do {
                 Start-Sleep -Milliseconds 100
@@ -1133,19 +1199,34 @@ with sqlite3.connect(sys.argv[1]) as db:
         return $rows
     } finally {
         if (!$app.HasExited) {
-            Start-Process $exe -ArgumentList '/Exit' -WorkingDirectory $dir -WindowStyle Hidden -Wait
-            if (!$app.WaitForExit(5000)) { $app.Kill() }
+            try { Invoke-ProbeCommand $exe '/Exit' $dir }
+            catch { Write-Warning "Isolated exit command failed during cleanup: $($_.Exception.Message)" }
+            finally {
+                if (!$app.HasExited -and !$app.WaitForExit(5000)) { $app.Kill(); [void]$app.WaitForExit(5000) }
+            }
         }
     }
 }
 
+function Save-ProbeCheckpoint {
+    [ordered]@{environment='Isolated GitHub-hosted Windows'; dpiCoverage='Actual runner DPI only; no fabricated WM_DPICHANGED. Real high-DPI startup and monitor migration require physical-machine testing.';
+        resizeDesktopEnvironment=$script:resizeDesktopEnvironment; scenarioFailures=@($script:scenarioFailures);
+        activeScenario=$script:activeScenario; checks=$script:probeResults} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath 'checks/window-checks.json' -Encoding utf8
+}
+
 function Invoke-ProbeScenario([string]$Name, [int]$Radius, [string[]]$Options) {
+    $script:activeScenario = $Name
+    Save-ProbeCheckpoint
     try { return (Test-QuickPaste $Name $Radius $Options) }
     catch {
+        if ($Name -eq 'custom-colors') { Write-ColorProgress 'failed' $_.Exception.ToString() }
         $script:scenarioFailures.Add($Name)
         $script:probeResults.Add([ordered]@{name="scenario-failed-$Name"; failure=$_.Exception.ToString()})
         Write-Warning "Isolated scenario $Name failed; continuing independent configurations: $($_.Exception.Message)"
         return $null
+    } finally {
+        $script:activeScenario = $null
+        Save-ProbeCheckpoint
     }
 }
 
@@ -1193,8 +1274,6 @@ try {
             if ($script:resizeDesktopEnvironment.restored -ne $originalFullWindowDragging) { throw 'Could not restore the isolated runner live-drag setting' }
         }
     } finally {
-        [ordered]@{environment='Isolated GitHub-hosted Windows'; dpiCoverage='Actual runner DPI only; no fabricated WM_DPICHANGED. Real high-DPI startup and monitor migration require physical-machine testing.';
-            resizeDesktopEnvironment=$script:resizeDesktopEnvironment; scenarioFailures=@($script:scenarioFailures);
-            checks=$script:probeResults} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath 'checks/window-checks.json' -Encoding utf8
+        Save-ProbeCheckpoint
     }
 }

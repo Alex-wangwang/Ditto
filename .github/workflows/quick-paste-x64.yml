@@ -37,7 +37,7 @@ jobs:
           Get-FileHash -LiteralPath "$out/Ditto.exe" | Format-List
       - name: Check the Quick Paste window with synthetic clips
         shell: pwsh
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: ./.github/scripts/test-quick-paste.ps1
       - name: Upload window checks separately
         if: always()

@@ -118,17 +118,20 @@ UINT CDittoWindow::DoNcHitTest(CWnd *pWnd, CPoint point)
 
 	if(m_bMinimized == false)
 	{
-		if ((point.y < crWindow.top + m_borderSize * 4) &&
-			(point.x < crWindow.left + m_borderSize * 4))
+		// A large rounded region can remove the whole original corner target.
+		// Extend the diagonal grip just far enough to meet the visible arc.
+		const int cornerSize = max(m_borderSize * 4, m_cornerRadius / 2);
+		if ((point.y < crWindow.top + cornerSize) &&
+			(point.x < crWindow.left + cornerSize))
 			return HTTOPLEFT;
-		else if ((point.y < crWindow.top + m_borderSize * 4) &&
-			(point.x > crWindow.right - m_borderSize * 4))
+		else if ((point.y < crWindow.top + cornerSize) &&
+			(point.x > crWindow.right - cornerSize))
 			return HTTOPRIGHT;
-		else if ((point.y > crWindow.bottom - m_borderSize * 4) &&
-			(point.x > crWindow.right - m_borderSize * 4))
+		else if ((point.y > crWindow.bottom - cornerSize) &&
+			(point.x > crWindow.right - cornerSize))
 			return HTBOTTOMRIGHT;
-		else if ((point.y > crWindow.bottom - m_borderSize * 4) &&
-			(point.x < crWindow.left + m_borderSize * 4))
+		else if ((point.y > crWindow.bottom - cornerSize) &&
+			(point.x < crWindow.left + cornerSize))
 			return HTBOTTOMLEFT;
 	}
 
