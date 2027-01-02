@@ -775,14 +775,18 @@ public static class QuickPasteProbe {
     }
     // The separate native control records capture timing without Ditto trace reads.
     public static FastResizeResult FastResizeDesktop(IntPtr window, int hitTest, int stepPixels, int stepDelayMs, int radius, bool observeTrace, bool captureTimingOnly) {
+        return FastResizeDesktop(window,hitTest,stepPixels,stepDelayMs,radius,observeTrace,captureTimingOnly,false);
+    }
+    // Only the separate colored-backdrop suite uses the slower 48-step profile.
+    public static FastResizeResult FastResizeDesktop(IntPtr window, int hitTest, int stepPixels, int stepDelayMs, int radius, bool observeTrace, bool captureTimingOnly, bool slowProfile) {
         bool captureTiming=observeTrace || captureTimingOnly;
         if(observeTrace && IntPtr.Size!=8) throw new InvalidOperationException("Resize product trace requires the x64 probe");
-        if((stepPixels!=24 && stepPixels!=48) || stepDelayMs<1 || stepDelayMs>20 || radius<0 || radius>96)
+        if((stepPixels!=24 && stepPixels!=48) || stepDelayMs<1 || (!slowProfile && stepDelayMs>20) || (slowProfile && (stepPixels!=24 || stepDelayMs!=100)) || radius<0 || radius>96)
             throw new InvalidOperationException("Invalid fast resize profile");
         SetForegroundWindow(window);Thread.Sleep(80);
         if(GetForegroundWindow()!=window) throw new InvalidOperationException("Fast resize popup is not foreground");
         var result=new FastResizeResult {HitTest=hitTest,StepPixels=stepPixels,StepDelayMs=stepDelayMs,Radius=radius,
-            Cycles=stepPixels==24?24:48,FrameCapacity=512,MinimumSamplePeriodMs=16,HoldEveryCycles=stepPixels==24?4:8,HoldDurationMs=120,PostReleaseMs=240,ButtonUpMs=-1,
+            Cycles=slowProfile?6:(stepPixels==24?24:48),FrameCapacity=512,MinimumSamplePeriodMs=16,HoldEveryCycles=slowProfile?1:(stepPixels==24?4:8),HoldDurationMs=120,PostReleaseMs=240,ButtonUpMs=-1,
             FullWindowDragging=GetFullWindowDragging(),WorkArea=GetDragWorkArea()};
         if(!GetWindowRect(window,out result.Before)) throw new InvalidOperationException("Cannot read fast resize bounds");
         result.CaptureBounds=FastCaptureBounds(result.Before,result.WorkArea,hitTest);
@@ -901,6 +905,21 @@ public static class QuickPasteProbe {
         FastResizeFrame previous=result.Baseline;
         foreach(var frame in result.Frames) {AnalyzeFastFrame(frame,result.CaptureBounds,result.Stride,radius,previous,result.Before);previous=frame;}
         return result;
+    }
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+    public static void SetCornerTargetVisible(IntPtr window, bool visible) {
+        if(!IsWindow(window)) throw new InvalidOperationException("Invalid corner reference target");
+        ShowWindow(window,visible?4:0);
+        if(IsWindowVisible(window)!=visible) throw new InvalidOperationException("Cannot change corner reference target visibility");
+    }
+    public static FastResizeFrame CaptureFastReference(IntPtr window, Rect bounds) {
+        if(IsWindowVisible(window)) throw new InvalidOperationException("Corner backdrop reference requires a hidden target");
+        int width=bounds.Right-bounds.Left,height=bounds.Bottom-bounds.Top,stride=(width*3+3)&~3;
+        if(width<=0 || height<=0) throw new InvalidOperationException("Invalid corner reference bounds");
+        var frame=new FastResizeFrame {Pixels=new byte[checked(stride*height)]};
+        using(var capture=new FastDesktopCapture(bounds)) capture.Capture(window,Stopwatch.StartNew(),frame);
+        if(IsWindowVisible(window)) throw new InvalidOperationException("Corner target became visible during reference capture");
+        return frame;
     }
     public static void SaveFastFrameArchive(FastResizeResult drag, string path) {
         using(var file=System.IO.File.Create(path))
@@ -2088,9 +2107,11 @@ function Get-ResizeDiagnosticErrors($Before, $After, [ValidateRange(0,6)][int]$M
 
 function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$LogicalRadius,
     [string]$OutputDirectory = '', [ValidateNotNullOrEmpty()][ValidateSet('left','right','top','bottom')][string[]]$Edges = @('left','right','top','bottom'),
-    [ValidateNotNullOrEmpty()][ValidateSet(24,48)][int[]]$StepPixels = @(24,48), [Nullable[int]]$DiagnosticMode = $null, [switch]$CaptureTimingOnly) {
+    [ValidateNotNullOrEmpty()][ValidateSet(24,48)][int[]]$StepPixels = @(24,48), [Nullable[int]]$DiagnosticMode = $null, [switch]$CaptureTimingOnly, [switch]$CornerBackdrop, [switch]$SlowProfile) {
     if ($null -ne $DiagnosticMode -and $DiagnosticMode -notin 0..6) { throw 'Invalid resize diagnostic mode' }
     if ($CaptureTimingOnly -and $null -ne $DiagnosticMode) { throw 'Timing-only control capture cannot use a Ditto diagnostic mode' }
+    if ($SlowProfile -and (!$CornerBackdrop -or $StepPixels.Count -ne 1 -or $StepPixels[0] -ne 24)) { throw 'Slow resize requires the separate corner suite and 24-pixel steps' }
+    if ($CornerBackdrop -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $CaptureTimingOnly)) { throw 'Corner backdrop requires an isolated hosted product probe' }
     $folder = if ($OutputDirectory) { $OutputDirectory } else { Join-Path $PWD 'checks/fast-resize' }
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
     if ($null -eq $script:fastResizeCases) { $script:fastResizeCases = [Collections.Generic.List[object]]::new() }
@@ -2103,15 +2124,27 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
     foreach ($edge in $Edges) {
         $target = @($targetNumbers[$edge],$edge)
         foreach ($stepSize in $StepPixels) {
-            $profile = if ($stepSize -eq 24) { @(24,12,600) } else { @(48,6,1200) }
+            $profile = if ($SlowProfile) { @(24,100,100) } elseif ($stepSize -eq 24) { @(24,12,600) } else { @(48,6,1200) }
             $name = "fast-$Configuration-$($target[1])-$($profile[0])"
+            if ($CornerBackdrop) { $name = "corner-$(if ($SlowProfile) {'slow'} else {'fast'})-$Configuration-$($target[1])" }
+            [int]$expectedSteps = if ($SlowProfile) { 48 } else { 192 }
             [ordered]@{stage='started';name=$name;completedCases=$script:fastResizeCases.Count} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder 'progress.json') -Encoding utf8
             $drag = $null
+            $backdrop = $null
+            $backdropCase = $null
+            $cornerErrors = [Collections.Generic.List[string]]::new()
+            [bool]$cornerCleanupSafe = !$CornerBackdrop
             try {
                 if (![QuickPasteProbe]::MoveWindow($Window,$bounds.Left,$bounds.Top,($bounds.Right-$bounds.Left),($bounds.Bottom-$bounds.Top),$true)) { throw 'Cannot position fast resize fixture' }
                 Start-Sleep -Milliseconds 120
+                if ($CornerBackdrop) {
+                    $backdropCase = New-CornerBackdropCase $Window $folder $name ([int]$target[0])
+                    $backdrop = $backdropCase.session
+                }
                 if ($null -ne $DiagnosticMode) { $diagnosticBefore = Get-ResizeDiagnosticState $Window }
-                $drag = if ($null -ne $DiagnosticMode) {
+                $drag = if ($CornerBackdrop) {
+                    [QuickPasteProbe]::FastResizeDesktop($Window,$target[0],$profile[0],$profile[1],$radius,($null -ne $DiagnosticMode),$false,[bool]$SlowProfile)
+                } elseif ($null -ne $DiagnosticMode) {
                     [QuickPasteProbe]::FastResizeDesktop($Window,$target[0],$profile[0],$profile[1],$radius,$true)
                 } elseif ($CaptureTimingOnly) {
                     [QuickPasteProbe]::FastResizeDesktop($Window,$target[0],$profile[0],$profile[1],$radius,$false,$true)
@@ -2147,9 +2180,9 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                 }
                 if ($drag.InputError) { $errors.Add($drag.InputError) }
                 if ($drag.CaptureError) { $errors.Add($drag.CaptureError) }
-                if (!$drag.FullWindowDragging -or !$drag.EnteredBeforeMovement -or $drag.InputSteps.Length -ne 192) { $errors.Add('Incomplete real fast mouse trajectory') }
+                if (!$drag.FullWindowDragging -or !$drag.EnteredBeforeMovement -or $drag.InputSteps.Length -ne $expectedSteps) { $errors.Add('Incomplete real fast mouse trajectory') }
                 if (@($drag.InputSteps | Where-Object { !$_.LeftButtonDown -or $_.ActualX -ne $_.RequestedX -or $_.ActualY -ne $_.RequestedY }).Count) { $errors.Add('Fast cursor or held-button mismatch') }
-                [int]$stepsPerCycle = 192/$drag.Cycles
+                [int]$stepsPerCycle = $expectedSteps/$drag.Cycles
                 [int]$holdIndex = 0
                 [bool]$invalidHolds = $drag.PeakHolds.Length -ne 6
                 foreach ($hold in $drag.PeakHolds) {
@@ -2206,7 +2239,7 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                 }
                 if (($target[0] -in 10,11 -and $maxWidthChange -lt 48) -or ($target[0] -in 12,15 -and $maxHeightChange -lt 48)) { $errors.Add('Fast mouse input did not resize the expected dimension') }
                 $result = [ordered]@{schemaVersion=2;name=$name;configuration=$Configuration;actualDpi=$dpi;hitTest=$target[0];
-                    profile=[ordered]@{stepPixels=$drag.StepPixels;stepDelayMs=$drag.StepDelayMs;amplitude=96;cycles=$drag.Cycles;totalSteps=192;minimumAverageSpeed=$profile[2];holdEveryCycles=$drag.HoldEveryCycles;holdDurationMs=$drag.HoldDurationMs;expectedPeakHolds=6};
+                    profile=[ordered]@{stepPixels=$drag.StepPixels;stepDelayMs=$drag.StepDelayMs;amplitude=96;cycles=$drag.Cycles;totalSteps=$expectedSteps;minimumAverageSpeed=$profile[2];holdEveryCycles=$drag.HoldEveryCycles;holdDurationMs=$drag.HoldDurationMs;expectedPeakHolds=6};
                     capture=[ordered]@{bounds=$drag.CaptureBounds;width=$drag.Width;height=$drag.Height;stride=$drag.Stride;format='BGR24 top-down padded rows';method='BitBlt';masked=$false;guard=8;reusedNativeResources=$true;analysisAfterInput=$true};
                     input=[ordered]@{fullWindowDragging=$drag.FullWindowDragging;enteredBeforeMovement=$drag.EnteredBeforeMovement;startCursor=$drag.StartCursor;workArea=$drag.WorkArea;before=$drag.Before;after=$drag.After;
                         motionStartMs=$drag.MotionStartMs;motionEndMs=$drag.MotionEndMs;buttonUpMs=$drag.ButtonUpMs;motionPixels=$drag.MotionPixels;averageSpeedPxPerSecond=$averageSpeed;maxWidthChange=$maxWidthChange;maxHeightChange=$maxHeightChange;inputError=$drag.InputError;steps=@($drag.InputSteps);peakHolds=@($drag.PeakHolds)};
@@ -2225,6 +2258,10 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                     $result['resizeDiagnostic'] = [ordered]@{mode=[int]$DiagnosticMode;before=$diagnosticBefore;after=$diagnosticAfter;
                         applyDelta=($diagnosticAfter.applyCount-$diagnosticBefore.applyCount);baseNcResult=($diagnosticAfter.baseNcProperty-1);effectiveNcResult=($diagnosticAfter.effectiveNcProperty-1)}
                 }
+                if ($CornerBackdrop) {
+                    $result['cornerBackdrop'] = [ordered]@{schemaVersion=1;metadata='backdrop.json';profile=$(if ($SlowProfile) {'slow'} else {'fast'});expectedRgb=@(96,160,208)}
+                    $result.coverage = 'Supplemental slow/fast real single-edge resize over a separately owned nonblack backdrop. Existing interior gates remain; the separate corner analyzer checks raw full-capture corner/exterior/released regions against clean hidden-target references. Geometry races, paint/presentation delays, cursor pixels and sampling gaps remain explicit limitations. No desktop redraw is forced for capture.'
+                }
                 if ($CaptureTimingOnly) {
                     $result['captureTiming'] = [ordered]@{schemaVersion=1;clock='QPC';frequency=[long]$drag.TraceFrequency;clockOriginTick=[long]$drag.ClockOriginTick;
                         meaning='Timing-only capture of a separate native single-window control; no Ditto product trace is read.'}
@@ -2239,11 +2276,46 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                 $script:fastResizeCases.Add([ordered]@{name=$name;file="$name.json";passed=$false;failure=$_.Exception.ToString()})
                 [ordered]@{schemaVersion=2;name=$name;configuration=$Configuration;passed=$false;errors=@($_.Exception.ToString())} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $folder "$name.json") -Encoding utf8
             } finally {
+                if ($CornerBackdrop) {
+                    try {
+                        if ($null -ne $backdropCase) { Complete-CornerBackdropCase $Window $folder $name $backdropCase }
+                    } catch { $cornerErrors.Add("reference: $($_.Exception.ToString())") }
+                    finally {
+                        if ($null -ne $backdrop) {
+                            try { $backdrop.Dispose() } catch { $cornerErrors.Add("dispose: $($_.Exception.ToString())") }
+                            try {
+                                $finalEvidence = $backdrop.SnapshotEvidence()
+                                $cornerCleanupSafe = $finalEvidence.ThreadExited -and $finalEvidence.ThreadJoined -and
+                                    ($finalEvidence.CreatedHandle -eq 0 -or $finalEvidence.WindowDestroyed) -and
+                                    (!$finalEvidence.ClassRegistered -or $finalEvidence.ClassUnregistered)
+                                foreach ($field in 'Errors','CleanupErrors') { foreach ($failure in @($finalEvidence.$field)) { $cornerErrors.Add("$($field): $failure") } }
+                                if (!$finalEvidence.Disposed -or !$finalEvidence.EventsDisposed -or !$finalEvidence.BrushDeleted -or $finalEvidence.RejectedErrors -ne 0) { $cornerErrors.Add('Corner backdrop resources or error evidence were not fully released') }
+                                $finalEvidence | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $folder "$name.backdrop-evidence.json") -Encoding utf8
+                            } catch { $cornerErrors.Add("final-evidence: $($_.Exception.ToString())") }
+                        }
+                    }
+                    if (!$cornerCleanupSafe) {
+                        $script:resizeCornerCleanupBlocked = $true
+                        $cornerErrors.Add('Corner backdrop cleanup is incomplete or unknown; subsequent cases are blocked')
+                    }
+                    foreach ($failure in $cornerErrors) { $failures.Add("$($name) corner-cleanup: $failure") }
+                    if ($cornerErrors.Count -and $script:fastResizeCases.Count) {
+                        $script:fastResizeCases[-1].passed = $false
+                        try {
+                            $casePath = Join-Path $folder "$name.json"
+                            $failedCase = Get-Content -LiteralPath $casePath -Raw | ConvertFrom-Json
+                            $failedCase.passed = $false
+                            $failedCase.errors = @($failedCase.errors) + @($cornerErrors.ToArray())
+                            $failedCase | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $casePath -Encoding utf8
+                        } catch { $failures.Add("$($name) save-corner-failure: $($_.Exception.ToString())") }
+                    }
+                }
                 $drag=$null
                 [GC]::Collect()
                 [ordered]@{schemaVersion=2;cases=$script:fastResizeCases.ToArray();passed=(@($script:fastResizeCases | Where-Object {!$_.passed}).Count -eq 0);errors=@($script:fastResizeCases | Where-Object {!$_.passed} | ForEach-Object {$_.name})} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $folder 'summary.json') -Encoding utf8
                 [ordered]@{stage='completed';name=$name;completedCases=$script:fastResizeCases.Count} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder 'progress.json') -Encoding utf8
             }
+            if ($CornerBackdrop -and !$cornerCleanupSafe) { throw 'Corner backdrop exit was not verified' }
         }
     }
     if ($failures.Count) { throw "Fast desktop resize failures: $($failures -join '; ')" }
@@ -3029,7 +3101,11 @@ with sqlite3.connect(sys.argv[1]) as db:
             $diagnosticProcess.list = $list.ToInt64()
             $diagnosticProcess.initialProperties = Get-ResizeDiagnosticState $wnd
             try {
-                Test-FastDesktopResize $wnd $Name $Radius -OutputDirectory $ResizeDiagnostic.outputDirectory -Edges @('bottom','left') -StepPixels @(24) -DiagnosticMode $ResizeDiagnostic.mode
+                if ($ResizeDiagnostic.cornerChecks) {
+                    Test-FastDesktopResize $wnd $Name $Radius -OutputDirectory $ResizeDiagnostic.outputDirectory -Edges @('left','right','top','bottom') -StepPixels @(24) -DiagnosticMode $ResizeDiagnostic.mode -CornerBackdrop -SlowProfile:([bool]$ResizeDiagnostic.slowProfile)
+                } else {
+                    Test-FastDesktopResize $wnd $Name $Radius -OutputDirectory $ResizeDiagnostic.outputDirectory -Edges @('bottom','left') -StepPixels @(24) -DiagnosticMode $ResizeDiagnostic.mode
+                }
             } finally { $diagnosticProcess.finalProperties = Get-ResizeDiagnosticState $wnd }
             return 0
         }

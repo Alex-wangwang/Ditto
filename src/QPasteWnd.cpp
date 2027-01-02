@@ -883,7 +883,10 @@ void CQPasteWnd::UpdateWindowCorners()
 	// so a nested resize cannot reapply the same region. A null region restores square corners.
 	m_cornerRegionSize = window.Size();
 	m_cornerRegionRadius = radius;
-	if (SetWindowRgn((HRGN)corners.GetSafeHandle(), FALSE))
+	// Allow system redraw processing for a visible top-level region change.
+	// The completed layout redraw below only targets this window and its
+	// children; it does not target the underlying desktop or other windows.
+	if (SetWindowRgn((HRGN)corners.GetSafeHandle(), IsWindowVisible()))
 	{
 		if (radius > 0)
 			corners.Detach(); // Windows now owns the region.

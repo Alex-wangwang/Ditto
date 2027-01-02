@@ -40,16 +40,11 @@ jobs:
         shell: pwsh
         timeout-minutes: 10
         run: ./.github/scripts/test-quick-paste.ps1
-      - name: Compare isolated resize rendering policies
+      - name: Check rounded resize edges and released areas
         if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
         shell: pwsh
-        timeout-minutes: 6
-        run: ./.github/scripts/diagnose-quick-paste-resize.ps1
-      - name: Observe an independent native resize control
-        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
-        shell: pwsh
-        timeout-minutes: 3
-        run: ./.github/scripts/test-native-resize-control.ps1
+        timeout-minutes: 9
+        run: ./.github/scripts/test-resize-corners.ps1
       - name: Upload window checks separately
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -58,20 +53,12 @@ jobs:
           path: checks/
           if-no-files-found: ignore
           retention-days: 7
-      - name: Upload resize diagnostic comparisons
+      - name: Upload rounded-edge resize observations separately
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Resize-Diagnostics-checks
-          path: resize-diagnostics/
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Upload native control observations separately
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Native-Control-checks
-          path: native-control/
+          name: Resize-Corners-checks
+          path: resize-corners/
           if-no-files-found: ignore
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
