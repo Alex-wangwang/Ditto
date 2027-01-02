@@ -422,6 +422,8 @@ LRESULT CQPasteWnd::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
 			if (message == WM_NCDESTROY)
 				::RemovePropW(m_hWnd, names[i]);
 		}
+		if (message == WM_NCDESTROY)
+			::RemovePropW(m_hWnd, L"Ditto.Probe.LiveResizePaint");
 	}
 	return CWndEx::WindowProc(message, wParam, lParam);
 }
@@ -969,10 +971,9 @@ void CQPasteWnd::MoveControls()
 		}
 	}
 	UpdateControlRegions();
-	m_movingControls = false;
 	// Repaint completed layouts, including each moved child's nonclient area.
 	// SWP_NOREDRAW also suppresses the search edit's centered border strips.
-	// Queue the frame with the client paint without erasing or drawing now.
+	// Queue every affected surface before presenting the completed layout.
 	for (CWnd* control : repaint)
 		control->RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_NOCHILDREN | RDW_NOERASE);
 	m_lstHeader.Invalidate(FALSE); // Also repairs areas exposed by a hidden overlay.
@@ -982,6 +983,15 @@ void CQPasteWnd::MoveControls()
 		m_modernScrollBarHorz.Invalidate(FALSE);
 	}
 	RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_NOCHILDREN | RDW_NOERASE);
+	if (m_interactiveSizing)
+	{
+		// Fast sizing input can keep queued WM_PAINT behind the next resize.
+		// Finish the invalid parent/child client and frame surfaces now, without
+		// a separate erase pass or exposing a partially positioned child tree.
+		if (RedrawWindow(NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN) && m_resizeProbeEnabled)
+			::SetPropW(m_hWnd, L"Ditto.Probe.LiveResizePaint", reinterpret_cast<HANDLE>(++m_liveResizePaintCount));
+	}
+	m_movingControls = false;
 }
 
 void CQPasteWnd::OnSetFocus(CWnd* pOldWnd)

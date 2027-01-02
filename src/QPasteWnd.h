@@ -357,6 +357,7 @@ private:
 	bool m_interactiveSizing = false;
 	bool m_resizeProbeEnabled = false;
 	UINT_PTR m_resizeProbeCounts[6]{};
+	UINT_PTR m_liveResizePaintCount = 0;
 	void PaintBackground(CDC& dc);
 	CBitmap m_backgroundBitmap;
 	CSize m_backgroundSize{ 0, 0 };

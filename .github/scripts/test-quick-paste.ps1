@@ -575,6 +575,230 @@ public static class QuickPasteProbe {
         }
         return new int[] { count, mismatches };
     }
+    public sealed class FastResizeFrame {
+        public long StartMs, EndMs, SizeBefore, SizeAfter; public Rect Before, After; public bool GeometryRace;
+        public byte[] Pixels; public int CheckedPixels, EdgePixels, ExposedPixels;
+        public bool BlackPatch, EdgeBlackPatch, ExposedBlackPatch; public Rect BlackBounds;
+    }
+    public sealed class FastResizeResult {
+        public int HitTest, StepPixels, StepDelayMs, Cycles, FrameCapacity, Width, Height, Stride, Radius;
+        public Rect Before, After, WorkArea, CaptureBounds; public Point StartCursor;
+        public bool FullWindowDragging, EnteredBeforeMovement, BufferExhausted;
+        public long DurationMs, MotionStartMs, MotionEndMs, MotionPixels, LiveResizePaint; public string InputError, CaptureError;
+        public FastResizeFrame Baseline; public FastResizeFrame[] Frames; public DragInputStep[] InputSteps;
+        public Dictionary<string,long> MessageDeltas = new Dictionary<string,long>();
+    }
+    public static bool SameFastBounds(Rect a, Rect b) {
+        return a.Left==b.Left && a.Top==b.Top && a.Right==b.Right && a.Bottom==b.Bottom;
+    }
+    public static Rect FastCaptureBounds(Rect before, Rect work, int hitTest) {
+        if (hitTest!=10 && hitTest!=11 && hitTest!=12 && hitTest!=15) throw new InvalidOperationException("Fast resize requires a single edge");
+        Rect bounds=new Rect {Left=before.Left-8,Top=before.Top-8,Right=before.Right+8,Bottom=before.Bottom+8};
+        if(hitTest==10) bounds.Left-=96; if(hitTest==11) bounds.Right+=96;
+        if(hitTest==12) bounds.Top-=96; if(hitTest==15) bounds.Bottom+=96;
+        if(bounds.Left<work.Left || bounds.Top<work.Top || bounds.Right>work.Right || bounds.Bottom>work.Bottom ||
+           before.Right-before.Left<300 || before.Bottom-before.Top<270)
+            throw new InvalidOperationException("Fast resize capture or trajectory escapes the isolated work area");
+        return bounds;
+    }
+    public static int FastDragOffset(int step, int stepPixels) {
+        if(step<1 || (stepPixels!=24 && stepPixels!=48)) throw new InvalidOperationException("Invalid fast resize step");
+        int half=96/stepPixels, phase=(step-1)%(2*half)+1;
+        return stepPixels*(phase<=half?phase:2*half-phase);
+    }
+    static bool InsideFastWindow(int x, int y, Rect rect, int radius) {
+        // Stay one native pixel inside the border, and conservatively one more
+        // pixel inside the rounded arc. No desktop or synthetic black mask.
+        int left=rect.Left+1,top=rect.Top+1,right=rect.Right-1,bottom=rect.Bottom-1;
+        if(x<left || x>=right || y<top || y>=bottom) return false;
+        if(radius<=0) return true;
+        int r=radius+1;
+        int cx=x<left+r?left+r:(x>=right-r?right-r-1:x);
+        int cy=y<top+r?top+r:(y>=bottom-r?bottom-r-1:y);
+        long dx=x-cx,dy=y-cy; return dx*dx+dy*dy<=(long)r*r;
+    }
+    static bool FastEdgePixel(int x, int y, Rect rect) {
+        return x<rect.Left+9 || x>=rect.Right-9 || y<rect.Top+9 || y>=rect.Bottom-9;
+    }
+    public static void AnalyzeFastFrame(FastResizeFrame frame, Rect capture, int stride, int radius, FastResizeFrame previous, Rect baselineBounds) {
+        int width=capture.Right-capture.Left,height=capture.Bottom-capture.Top;
+        if(width<=0 || height<=0 || stride<width*3 || frame.Pixels==null || frame.Pixels.Length!=stride*height || radius<0 || radius>96)
+            throw new InvalidOperationException("Invalid native fast resize pixel frame");
+        frame.CheckedPixels=frame.EdgePixels=frame.ExposedPixels=0;
+        frame.BlackPatch=frame.EdgeBlackPatch=frame.ExposedBlackPatch=false; frame.BlackBounds=new Rect();
+        int[] heights=new int[width];
+        for(int y=0;y<height;y++) {
+            int squareRun=0,tallRun=0,wideRun=0;
+            for(int x=0;x<width;x++) {
+                int sx=capture.Left+x,sy=capture.Top+y,at=y*stride+x*3;
+                // The trajectory only expands from baseline. If any WM_SIZE
+                // occurred during a sample, including an out-and-back round trip,
+                // only the baseline interior is certainly still inside the window.
+                bool inside=InsideFastWindow(sx,sy,frame.Before,radius) && InsideFastWindow(sx,sy,frame.After,radius) &&
+                    (!frame.GeometryRace || InsideFastWindow(sx,sy,baselineBounds,radius));
+                bool edge=inside && (FastEdgePixel(sx,sy,frame.Before)||FastEdgePixel(sx,sy,frame.After));
+                bool exposed=inside && previous!=null && !InsideFastWindow(sx,sy,previous.After,radius);
+                if(inside) frame.CheckedPixels++; if(edge) frame.EdgePixels++; if(exposed) frame.ExposedPixels++;
+                bool black=inside && frame.Pixels[at]<=8 && frame.Pixels[at+1]<=8 && frame.Pixels[at+2]<=8;
+                heights[x]=black?heights[x]+1:0;
+                squareRun=heights[x]>=8?squareRun+1:0;
+                tallRun=heights[x]>=24?tallRun+1:0;
+                wideRun=heights[x]>=2?wideRun+1:0;
+                int patchWidth=0,patchHeight=0;
+                if(squareRun>=8) {patchWidth=8;patchHeight=8;}
+                else if(tallRun>=2) {patchWidth=2;patchHeight=24;}
+                else if(wideRun>=24) {patchWidth=24;patchHeight=2;}
+                if(patchWidth==0) continue;
+                Rect patch=new Rect {Left=sx-patchWidth+1,Top=sy-patchHeight+1,Right=sx+1,Bottom=sy+1};
+                if(!frame.BlackPatch) frame.BlackBounds=patch; frame.BlackPatch=true;
+                if(!frame.EdgeBlackPatch && (FastEdgePixel(patch.Left,patch.Top,frame.Before)||FastEdgePixel(patch.Right-1,patch.Bottom-1,frame.Before)||
+                    FastEdgePixel(patch.Left,patch.Top,frame.After)||FastEdgePixel(patch.Right-1,patch.Bottom-1,frame.After))) frame.EdgeBlackPatch=true;
+                if(!frame.ExposedBlackPatch && previous!=null &&
+                    (!InsideFastWindow(patch.Left,patch.Top,previous.After,radius)||!InsideFastWindow(patch.Right-1,patch.Top,previous.After,radius)||
+                     !InsideFastWindow(patch.Left,patch.Bottom-1,previous.After,radius)||!InsideFastWindow(patch.Right-1,patch.Bottom-1,previous.After,radius))) {
+                    // A rounded rectangle is convex; a patch entirely inside it
+                    // has all four corners inside. No per-patch pixel rescanning.
+                    frame.ExposedBlackPatch=true;
+                }
+            }
+        }
+    }
+    sealed class FastDesktopCapture : IDisposable {
+        IntPtr screen,memory,bitmap,previous,bits; readonly Rect bounds; readonly int width,height,length;
+        public FastDesktopCapture(Rect area) {
+            bounds=area;width=area.Right-area.Left;height=area.Bottom-area.Top;length=((width*3+3)&~3)*height;
+            try {
+                screen=GetDC(IntPtr.Zero);memory=CreateCompatibleDC(screen);
+                var info=new BitmapInfo {Size=40,Width=width,Height=-height,Planes=1,BitCount=24};
+                bitmap=CreateDIBSection(screen,ref info,0,out bits,IntPtr.Zero,0);
+                if(screen==IntPtr.Zero || memory==IntPtr.Zero || bitmap==IntPtr.Zero || bits==IntPtr.Zero)
+                    throw new InvalidOperationException("Cannot allocate reusable fast desktop capture");
+                previous=SelectObject(memory,bitmap);
+                if(previous==IntPtr.Zero || previous==(IntPtr)(-1)) throw new InvalidOperationException("Cannot select fast desktop bitmap");
+            } catch {Dispose();throw;}
+        }
+        public void Capture(IntPtr window, Stopwatch clock, FastResizeFrame frame) {
+            frame.StartMs=clock.ElapsedMilliseconds;
+            frame.SizeBefore=GetProp(window,"Ditto.Probe.WM_SIZE").ToInt64();
+            if(!GetWindowRect(window,out frame.Before)) throw new InvalidOperationException("Cannot read fast capture initial geometry");
+            if(!StretchBlt(memory,0,0,width,height,screen,bounds.Left,bounds.Top,width,height,0x00CC0020) || !GdiFlush())
+                throw new InvalidOperationException("Cannot capture native desktop pixels during fast resize");
+            Marshal.Copy(bits,frame.Pixels,0,length);
+            if(!GetWindowRect(window,out frame.After)) throw new InvalidOperationException("Cannot read fast capture final geometry");
+            frame.SizeAfter=GetProp(window,"Ditto.Probe.WM_SIZE").ToInt64();
+            frame.EndMs=clock.ElapsedMilliseconds;frame.GeometryRace=!SameFastBounds(frame.Before,frame.After)||frame.SizeBefore!=frame.SizeAfter;
+        }
+        public void Dispose() {
+            if(previous!=IntPtr.Zero && previous!=(IntPtr)(-1) && memory!=IntPtr.Zero) SelectObject(memory,previous);
+            if(bitmap!=IntPtr.Zero) DeleteObject(bitmap);if(memory!=IntPtr.Zero) DeleteDC(memory);
+            if(screen!=IntPtr.Zero) ReleaseDC(IntPtr.Zero,screen);
+            previous=bitmap=memory=screen=bits=IntPtr.Zero;
+        }
+    }
+    public static FastResizeResult FastResizeDesktop(IntPtr window, int hitTest, int stepPixels, int stepDelayMs, int radius) {
+        if((stepPixels!=24 && stepPixels!=48) || stepDelayMs<1 || stepDelayMs>20 || radius<0 || radius>96)
+            throw new InvalidOperationException("Invalid fast resize profile");
+        SetForegroundWindow(window);Thread.Sleep(80);
+        if(GetForegroundWindow()!=window) throw new InvalidOperationException("Fast resize popup is not foreground");
+        var result=new FastResizeResult {HitTest=hitTest,StepPixels=stepPixels,StepDelayMs=stepDelayMs,Radius=radius,
+            Cycles=stepPixels==24?24:48,FrameCapacity=384,FullWindowDragging=GetFullWindowDragging(),WorkArea=GetDragWorkArea()};
+        if(!GetWindowRect(window,out result.Before)) throw new InvalidOperationException("Cannot read fast resize bounds");
+        result.CaptureBounds=FastCaptureBounds(result.Before,result.WorkArea,hitTest);
+        result.Width=result.CaptureBounds.Right-result.CaptureBounds.Left;result.Height=result.CaptureBounds.Bottom-result.CaptureBounds.Top;
+        result.Stride=(result.Width*3+3)&~3;
+        Point start=ResizeHitPoint(window,hitTest),saved;
+        if(!GetCursorPos(out saved)) throw new InvalidOperationException("Cannot save fast resize cursor");
+        var counters=new Dictionary<string,long>();foreach(string message in ProbeMessages) counters[message]=GetProp(window,"Ditto.Probe."+message).ToInt64();
+        long liveBefore=GetProp(window,"Ditto.Probe.LiveResizePaint").ToInt64();
+        var frames=new FastResizeFrame[result.FrameCapacity];
+        for(int i=0;i<frames.Length;i++) frames[i]=new FastResizeFrame {Pixels=new byte[result.Stride*result.Height]};
+        result.Baseline=new FastResizeFrame {Pixels=new byte[result.Stride*result.Height]};
+        var inputSteps=new List<DragInputStep>();
+        // Allocation and stable baseline analysis happen before input timing.
+        using(var baselineCapture=new FastDesktopCapture(result.CaptureBounds)) {
+            var baselineClock=Stopwatch.StartNew();baselineCapture.Capture(window,baselineClock,result.Baseline);
+            AnalyzeFastFrame(result.Baseline,result.CaptureBounds,result.Stride,radius,null,result.Before);
+        }
+        if(result.Baseline.GeometryRace || result.Baseline.BlackPatch || result.Baseline.CheckedPixels<50000) {
+            result.InputError="Fast resize stable light-theme baseline is invalid or contains a solid near-black patch";
+            result.Frames=new FastResizeFrame[0];result.InputSteps=new DragInputStep[0];result.After=result.Before;
+            foreach(string message in ProbeMessages) result.MessageDeltas[message]=0;return result;
+        }
+        Stopwatch clock=new Stopwatch();int running=1,count=0;Exception captureError=null;
+        var ready=new ManualResetEvent(false);
+        Thread sampler=new Thread(()=> {
+            SetThreadDpiAwarenessContext((IntPtr)(-4));
+            try {
+                using(var capture=new FastDesktopCapture(result.CaptureBounds)) {
+                    ready.Set();
+                    while(Volatile.Read(ref running)!=0 && count<frames.Length) {
+                        capture.Capture(window,clock,frames[count]);count++;Thread.Sleep(8);
+                    }
+                    result.BufferExhausted=Volatile.Read(ref running)!=0 && count==frames.Length;
+                }
+            } catch(Exception exception) {captureError=exception;ready.Set();}
+        });sampler.IsBackground=true;
+        bool started=false;
+        try {
+            if(!result.FullWindowDragging) throw new InvalidOperationException("Fast resize requires full live window dragging");
+            if(!SetCursorPos(start.X,start.Y)) throw new InvalidOperationException("Cannot position fast resize cursor");
+            Thread.Sleep(30);if(!GetCursorPos(out result.StartCursor) || result.StartCursor.X!=start.X || result.StartCursor.Y!=start.Y)
+                throw new InvalidOperationException("Fast resize start cursor was clamped");
+            clock.Start();sampler.Start();started=true;
+            if(!ready.WaitOne(2000)) throw new InvalidOperationException("Fast desktop sampler did not initialize");
+            if(captureError!=null) throw new InvalidOperationException("Fast desktop sampler initialization failed",captureError);
+            MouseButton(2);long limit=clock.ElapsedMilliseconds+1000;
+            while(clock.ElapsedMilliseconds<limit && GetProp(window,"Ditto.Probe.WM_ENTERSIZEMOVE").ToInt64()==counters["WM_ENTERSIZEMOVE"]) Thread.Sleep(5);
+            result.EnteredBeforeMovement=GetProp(window,"Ditto.Probe.WM_ENTERSIZEMOVE").ToInt64()>counters["WM_ENTERSIZEMOVE"];
+            if(!result.EnteredBeforeMovement) throw new InvalidOperationException("Fast input did not enter the real resize loop");
+            int dx=hitTest==10?-1:hitTest==11?1:0,dy=hitTest==12?-1:hitTest==15?1:0;
+            int stepsPerCycle=2*96/stepPixels;
+            result.MotionStartMs=clock.ElapsedMilliseconds;Point previousCursor=start;
+            for(int step=1;step<=result.Cycles*stepsPerCycle;step++) {
+                int offset=FastDragOffset(step,stepPixels),x=start.X+dx*offset,y=start.Y+dy*offset;
+                if(x<result.WorkArea.Left || x>=result.WorkArea.Right || y<result.WorkArea.Top || y>=result.WorkArea.Bottom)
+                    throw new InvalidOperationException("Fast drag request escaped work area");
+                if(!SetCursorPos(x,y)) throw new InvalidOperationException("Cannot move fast resize cursor");
+                Thread.Sleep(stepDelayMs);Point actual;Rect bounds;
+                if(!GetCursorPos(out actual)||!GetWindowRect(window,out bounds)) throw new InvalidOperationException("Cannot inspect fast resize input");
+                inputSteps.Add(new DragInputStep {Cycle=(step-1)/stepsPerCycle+1,Step=step,RequestedX=x,RequestedY=y,ActualX=actual.X,ActualY=actual.Y,
+                    WindowWidth=bounds.Right-bounds.Left,WindowHeight=bounds.Bottom-bounds.Top,LeftButtonDown=(GetAsyncKeyState(1)&0x8000)!=0,ElapsedMs=clock.ElapsedMilliseconds});
+                result.MotionPixels+=Math.Abs(actual.X-previousCursor.X)+Math.Abs(actual.Y-previousCursor.Y);previousCursor=actual;
+                result.MotionEndMs=clock.ElapsedMilliseconds;
+                if(actual.X!=x || actual.Y!=y) throw new InvalidOperationException("Fast resize actual cursor differs from request");
+            }
+        } catch(Exception exception) {result.InputError=exception.ToString();}
+        finally {
+            try {MouseButton(4);Thread.Sleep(40);}
+            catch(Exception exception) {result.InputError=(result.InputError??"")+exception.ToString();}
+            finally {
+                Volatile.Write(ref running,0);
+                if(started && !sampler.Join(3000)) result.CaptureError="Fast desktop sampler did not terminate";
+                if(!SetCursorPos(saved.X,saved.Y)) result.InputError=(result.InputError??"")+" Cannot restore cursor";
+                if(!started || !sampler.IsAlive) ready.Dispose();
+            }
+        }
+        if(sampler.IsAlive) throw new InvalidOperationException(result.CaptureError);
+        if(captureError!=null) result.CaptureError=captureError.ToString();
+        result.DurationMs=clock.ElapsedMilliseconds;result.Frames=new FastResizeFrame[count];Array.Copy(frames,result.Frames,count);
+        result.InputSteps=inputSteps.ToArray();
+        if(!GetWindowRect(window,out result.After)) result.InputError=(result.InputError??"")+" Cannot inspect final window";
+        foreach(string message in ProbeMessages) result.MessageDeltas[message]=GetProp(window,"Ditto.Probe."+message).ToInt64()-counters[message];
+        result.LiveResizePaint=GetProp(window,"Ditto.Probe.LiveResizePaint").ToInt64()-liveBefore;
+        FastResizeFrame previous=result.Baseline;
+        foreach(var frame in result.Frames) {AnalyzeFastFrame(frame,result.CaptureBounds,result.Stride,radius,previous,result.Before);previous=frame;}
+        return result;
+    }
+    public static void SaveFastFrameArchive(FastResizeResult drag, string path) {
+        using(var file=System.IO.File.Create(path))
+        using(var gzip=new System.IO.Compression.GZipStream(file,System.IO.Compression.CompressionLevel.Fastest))
+        using(var writer=new System.IO.BinaryWriter(gzip)) {
+            writer.Write(System.Text.Encoding.ASCII.GetBytes("DQPFAST1"));
+            writer.Write(drag.Width);writer.Write(drag.Height);writer.Write(drag.Stride);writer.Write(drag.Frames.Length+1);
+            writer.Write(drag.Baseline.Pixels);foreach(var frame in drag.Frames) writer.Write(frame.Pixels);
+        }
+    }
+
     public sealed class DesktopFrame {
         public long ElapsedMs; public int WindowWidth, WindowHeight, Edges;
         public int WindowEdges, NonClientEdges, BottomEdges; public byte[] WindowPixels;
@@ -1592,6 +1816,139 @@ function Test-ResizeSequence([IntPtr]$Window, [IntPtr]$List, [int]$Radius) {
         coverage='Repeated real resize and final geometry/border checks. PrintWindow forces painting; captures do not prove the absence of visible flicker during physical dragging.'})
 }
 
+function Save-FastResizePng($Drag, $Frame, [string]$Path) {
+    $image = [Drawing.Bitmap]::new($Drag.Width, $Drag.Height, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    try {
+        $locked = $image.LockBits([Drawing.Rectangle]::new(0,0,$Drag.Width,$Drag.Height), [Drawing.Imaging.ImageLockMode]::WriteOnly, $image.PixelFormat)
+        try { [Runtime.InteropServices.Marshal]::Copy($Frame.Pixels,0,$locked.Scan0,$Frame.Pixels.Length) }
+        finally { $image.UnlockBits($locked) }
+        $image.Save($Path,[Drawing.Imaging.ImageFormat]::Png)
+    } finally { $image.Dispose() }
+}
+
+function Convert-FastResizeFrame($Frame, [int]$Index) {
+    return [ordered]@{index=$Index;startMs=$Frame.StartMs;endMs=$Frame.EndMs;sizeBefore=$Frame.SizeBefore;sizeAfter=$Frame.SizeAfter;before=$Frame.Before;after=$Frame.After;
+        geometryRace=$Frame.GeometryRace;checkedPixels=$Frame.CheckedPixels;edgePixels=$Frame.EdgePixels;exposedPixels=$Frame.ExposedPixels;
+        blackPatch=$Frame.BlackPatch;edgeBlackPatch=$Frame.EdgeBlackPatch;exposedBlackPatch=$Frame.ExposedBlackPatch;blackBounds=$Frame.BlackBounds}
+}
+
+function Get-FastResizeMedian([double[]]$Values) {
+    $sorted = @($Values | Sort-Object)
+    if (!$sorted.Count) { return 0 }
+    [int]$middle = [math]::Floor($sorted.Count/2)
+    if ($sorted.Count%2) { return $sorted[$middle] }
+    return ($sorted[$middle-1]+$sorted[$middle])/2
+}
+
+function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$LogicalRadius) {
+    $folder = Join-Path $PWD 'checks/fast-resize'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    if ($null -eq $script:fastResizeCases) { $script:fastResizeCases = [Collections.Generic.List[object]]::new() }
+    $failures = [Collections.Generic.List[string]]::new()
+    $work = [QuickPasteProbe]::GetDragWorkArea()
+    $bounds = [QuickPasteProbe]::FitDragBounds($work)
+    [int]$dpi = [QuickPasteProbe]::GetDpiForWindow($Window)
+    [int]$radius = [math]::Floor($LogicalRadius*$dpi/96+0.5)
+    foreach ($target in @(@(10,'left'),@(11,'right'),@(12,'top'),@(15,'bottom'))) {
+        foreach ($profile in @(@(24,12,600),@(48,6,1200))) {
+            $name = "fast-$Configuration-$($target[1])-$($profile[0])"
+            [ordered]@{stage='started';name=$name;completedCases=$script:fastResizeCases.Count} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder 'progress.json') -Encoding utf8
+            $drag = $null
+            try {
+                if (![QuickPasteProbe]::MoveWindow($Window,$bounds.Left,$bounds.Top,($bounds.Right-$bounds.Left),($bounds.Bottom-$bounds.Top),$true)) { throw 'Cannot position fast resize fixture' }
+                Start-Sleep -Milliseconds 120
+                $drag = [QuickPasteProbe]::FastResizeDesktop($Window,$target[0],$profile[0],$profile[1],$radius)
+                $archiveName = "$name.frames.bgr.gz"
+                $archivePath = Join-Path $folder $archiveName
+                [QuickPasteProbe]::SaveFastFrameArchive($drag,$archivePath)
+                $images = [Collections.Generic.List[object]]::new()
+                $baselineName = "$name.baseline.png"
+                Save-FastResizePng $drag $drag.Baseline (Join-Path $folder $baselineName)
+                $images.Add([ordered]@{file=$baselineName;index=-1;sha256=(Get-FileHash -LiteralPath (Join-Path $folder $baselineName) -Algorithm SHA256).Hash.ToLowerInvariant()})
+                $selected = [Collections.Generic.SortedSet[int]]::new()
+                if ($drag.Frames.Length) { [void]$selected.Add(0);[void]$selected.Add($drag.Frames.Length-1) }
+                [int]$anomalies = 0
+                for ($index=0;$index -lt $drag.Frames.Length;$index++) {
+                    if ($drag.Frames[$index].BlackPatch -and $anomalies -lt 16) { [void]$selected.Add($index);$anomalies++ }
+                }
+                foreach ($index in $selected) {
+                    $suffix = if ($index -eq 0) { 'first' } elseif ($index -eq $drag.Frames.Length-1) { 'last' } else { 'failure-{0:D3}' -f $index }
+                    $imageName = "$name.$suffix.png"
+                    Save-FastResizePng $drag $drag.Frames[$index] (Join-Path $folder $imageName)
+                    $images.Add([ordered]@{file=$imageName;index=$index;sha256=(Get-FileHash -LiteralPath (Join-Path $folder $imageName) -Algorithm SHA256).Hash.ToLowerInvariant()})
+                }
+                $frames = @(for ($index=0;$index -lt $drag.Frames.Length;$index++) { Convert-FastResizeFrame $drag.Frames[$index] $index })
+                $gaps = @(for ($index=1;$index -lt $frames.Count;$index++) { $frames[$index].startMs-$frames[$index-1].startMs })
+                [long]$motionDuration = $drag.MotionEndMs-$drag.MotionStartMs
+                [double]$averageSpeed = if ($motionDuration -gt 0) { 1000.0*$drag.MotionPixels/$motionDuration } else { 0 }
+                $errors = [Collections.Generic.List[string]]::new()
+                if ($drag.InputError) { $errors.Add($drag.InputError) }
+                if ($drag.CaptureError) { $errors.Add($drag.CaptureError) }
+                if (!$drag.FullWindowDragging -or !$drag.EnteredBeforeMovement -or $drag.InputSteps.Length -ne 192) { $errors.Add('Incomplete real fast mouse trajectory') }
+                if (@($drag.InputSteps | Where-Object { !$_.LeftButtonDown -or $_.ActualX -ne $_.RequestedX -or $_.ActualY -ne $_.RequestedY }).Count) { $errors.Add('Fast cursor or held-button mismatch') }
+                if ($drag.BufferExhausted -or $frames.Count -lt 40) { $errors.Add('Insufficient continuous fast desktop samples or full frame buffer') }
+                if ($averageSpeed -lt $profile[2]) { $errors.Add("Actual fast motion speed $averageSpeed px/s is below $($profile[2]) px/s") }
+                if ($drag.Baseline.BlackPatch -or $drag.Baseline.GeometryRace -or $drag.Baseline.CheckedPixels -lt 50000) { $errors.Add('Invalid stable bright-theme baseline') }
+                if ($drag.MessageDeltas['WM_ENTERSIZEMOVE'] -ne 1 -or $drag.MessageDeltas['WM_EXITSIZEMOVE'] -ne 1 -or $drag.MessageDeltas['WM_SIZE'] -lt 10 -or $drag.LiveResizePaint -lt 1) { $errors.Add('Real modal resize or synchronous live-paint path was not exercised') }
+                [int]$blackFrames = @($frames | Where-Object blackPatch).Count
+                [int]$edgeBlackFrames = @($frames | Where-Object edgeBlackPatch).Count
+                [int]$exposedBlackFrames = @($frames | Where-Object exposedBlackPatch).Count
+                [int]$raceFrames = @($frames | Where-Object geometryRace).Count
+                [long]$exposedPixels = 0
+                [long]$checkedPixels = 0
+                foreach ($frame in $frames) { $exposedPixels += $frame.exposedPixels; $checkedPixels += $frame.checkedPixels }
+                $motionFrames = @($frames | Where-Object { $_.startMs -ge $drag.MotionStartMs -and $_.endMs -le $drag.MotionEndMs })
+                $motionStable = @($motionFrames | Where-Object { !$_.geometryRace })
+                [long]$motionStableExposedPixels = 0
+                foreach ($frame in $motionStable) { $motionStableExposedPixels += $frame.exposedPixels }
+                [int]$motionStableExposureFrames = @($motionStable | Where-Object {$_.exposedPixels -gt 0}).Count
+                [double]$medianGap = Get-FastResizeMedian $gaps
+                [double]$maxGap = if ($gaps.Count) { ($gaps | Measure-Object -Maximum).Maximum } else { 0 }
+                if ($blackFrames) { $errors.Add("Solid near-black patches in $blackFrames native desktop frames") }
+                if ($motionFrames.Count -lt 30 -or $motionStable.Count -lt 10 -or $motionStableExposedPixels -lt 1000 -or $motionStableExposureFrames -lt 4) { $errors.Add('Too little stable-geometry or newly exposed pixel coverage during actual mouse motion') }
+                if ($medianGap -gt 40 -or $maxGap -gt 150) { $errors.Add('Fast desktop sampling was too coarse') }
+                [int]$initialWidth = $drag.Before.Right-$drag.Before.Left
+                [int]$initialHeight = $drag.Before.Bottom-$drag.Before.Top
+                [int]$maxWidthChange = 0
+                [int]$maxHeightChange = 0
+                foreach ($step in $drag.InputSteps) {
+                    $maxWidthChange = [math]::Max($maxWidthChange,[math]::Abs($step.WindowWidth-$initialWidth))
+                    $maxHeightChange = [math]::Max($maxHeightChange,[math]::Abs($step.WindowHeight-$initialHeight))
+                }
+                if (($target[0] -in 10,11 -and $maxWidthChange -lt 48) -or ($target[0] -in 12,15 -and $maxHeightChange -lt 48)) { $errors.Add('Fast mouse input did not resize the expected dimension') }
+                $result = [ordered]@{schemaVersion=1;name=$name;configuration=$Configuration;actualDpi=$dpi;hitTest=$target[0];
+                    profile=[ordered]@{stepPixels=$drag.StepPixels;stepDelayMs=$drag.StepDelayMs;amplitude=96;cycles=$drag.Cycles;totalSteps=192;minimumAverageSpeed=$profile[2]};
+                    capture=[ordered]@{bounds=$drag.CaptureBounds;width=$drag.Width;height=$drag.Height;stride=$drag.Stride;format='BGR24 top-down padded rows';masked=$false;guard=8;reusedNativeResources=$true;analysisAfterInput=$true};
+                    input=[ordered]@{fullWindowDragging=$drag.FullWindowDragging;enteredBeforeMovement=$drag.EnteredBeforeMovement;startCursor=$drag.StartCursor;workArea=$drag.WorkArea;before=$drag.Before;after=$drag.After;
+                        motionStartMs=$drag.MotionStartMs;motionEndMs=$drag.MotionEndMs;motionPixels=$drag.MotionPixels;averageSpeedPxPerSecond=$averageSpeed;maxWidthChange=$maxWidthChange;maxHeightChange=$maxHeightChange;inputError=$drag.InputError;steps=@($drag.InputSteps)};
+                    sampling=[ordered]@{frameCapacity=$drag.FrameCapacity;bufferExhausted=$drag.BufferExhausted;requestedSleepMs=8;frameCount=$frames.Count;durationMs=$drag.DurationMs;medianGapMs=$medianGap;maxGapMs=$maxGap;captureError=$drag.CaptureError};
+                    pixels=[ordered]@{nearBlackMaxChannel=8;solidSquare=8;thinWidth=2;longSide=24;inset=1;extraArcInset=1;edgeBand=8;radiusPixels=$radius;baseline=(Convert-FastResizeFrame $drag.Baseline -1);
+                        blackPatchFrames=$blackFrames;edgeBlackPatchFrames=$edgeBlackFrames;exposedBlackPatchFrames=$exposedBlackFrames;geometryRaceFrames=$raceFrames;stableGeometryFrames=($frames.Count-$raceFrames);exposedPixels=$exposedPixels;checkedPixels=$checkedPixels;
+                        motionFrames=$motionFrames.Count;motionStableFrames=$motionStable.Count;motionStableExposedPixels=$motionStableExposedPixels;motionStableExposureFrames=$motionStableExposureFrames};
+                    frames=$frames;messages=$drag.MessageDeltas;liveResizePaint=$drag.LiveResizePaint;
+                    files=[ordered]@{archive=$archiveName;archiveSha256=(Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant();images=$images.ToArray()};
+                    passed=($errors.Count -eq 0);errors=$errors.ToArray();
+                    coverage='Real fast single-edge desktop resize on two bright default-theme configurations. Native unmasked fixed-ROI samples retain all pixels. Bounds changes or WM_SIZE count changes mark geometry races, whose automatic gates cover only the baseline rounded interior. Stable-geometry samples cover the before/after rounded intersection including edge and newly exposed pixels. Racing exposure bands, one-pixel lines, nonblack artifacts and intervals between samples remain outside the claim. Physical high DPI and cross-monitor movement are not tested.'}
+                $result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $folder "$name.json") -Encoding utf8
+                $script:fastResizeCases.Add([ordered]@{name=$name;file="$name.json";passed=$result.passed})
+                if (!$result.passed) { $failures.Add("$($name): $($errors -join '; ')") }
+                Write-Host "Fast desktop resize $name : $($frames.Count) frames, $([math]::Round($averageSpeed))px/s, $blackFrames black-patch frames, $raceFrames geometry races"
+            } catch {
+                $failures.Add("$($name): $($_.Exception.Message)")
+                $script:fastResizeCases.Add([ordered]@{name=$name;file="$name.json";passed=$false;failure=$_.Exception.ToString()})
+                [ordered]@{schemaVersion=1;name=$name;configuration=$Configuration;passed=$false;errors=@($_.Exception.ToString())} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $folder "$name.json") -Encoding utf8
+            } finally {
+                $drag=$null
+                [GC]::Collect()
+                [ordered]@{schemaVersion=1;cases=$script:fastResizeCases.ToArray();passed=(@($script:fastResizeCases | Where-Object {!$_.passed}).Count -eq 0);errors=@($script:fastResizeCases | Where-Object {!$_.passed} | ForEach-Object {$_.name})} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $folder 'summary.json') -Encoding utf8
+                [ordered]@{stage='completed';name=$name;completedCases=$script:fastResizeCases.Count} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder 'progress.json') -Encoding utf8
+            }
+        }
+    }
+    if ($failures.Count) { throw "Fast desktop resize failures: $($failures -join '; ')" }
+}
+
+
 function Save-DesktopContactSheet($Drag, [string]$Name) {
     $lastFrame = $Drag.Frames.Length - 1
     $indices = @(0, [int]($lastFrame / 7), [int](2 * $lastFrame / 7),
@@ -2434,6 +2791,7 @@ with sqlite3.connect(sys.argv[1]) as db:
             if ($colorFailures.Count) { throw "Isolated custom-color checks failed: $($colorFailures -join '; ')" }
             Write-ColorProgress 'completed'
         }
+        if ($Name -in 'default', 'caption-top-native-scrollbar') { Test-FastDesktopResize $wnd $Name $Radius }
         return $rows
     } finally {
         if (!$app.HasExited) {
