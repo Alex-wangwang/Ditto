@@ -615,7 +615,7 @@ public static class QuickPasteProbe {
         trace.ReadEndTick=Stopwatch.GetTimestamp();
     }
     public sealed class FastResizeFrame {
-        public long StartTick, BlitStartTick, BlitEndTick, EndTick; public FastResizeTrace TraceBefore, TraceAfter;
+        public long StartTick, BlitStartTick, BlitEndTick, EndTick; public bool CaptureTiming; public FastResizeTrace TraceBefore, TraceAfter;
         public long StartMs, GeometryBeforeMs, BlitEndMs, FlushEndMs, CopyEndMs, EndMs, SizeBefore, SizeAfter;
         public Rect Before, After; public bool GeometryRace;
         public byte[] Pixels; public int CheckedPixels, EdgePixels, ExposedPixels, BaselineExpandedPixels;
@@ -739,14 +739,15 @@ public static class QuickPasteProbe {
         }
         public void Capture(IntPtr window, Stopwatch clock, FastResizeFrame frame) {
             frame.StartMs=clock.ElapsedMilliseconds;
-            if(frame.TraceBefore!=null) {frame.StartTick=Stopwatch.GetTimestamp();ReadFastResizeTrace(window,frame.TraceBefore);}
+            if(frame.CaptureTiming) frame.StartTick=Stopwatch.GetTimestamp();
+            if(frame.TraceBefore!=null) ReadFastResizeTrace(window,frame.TraceBefore);
             frame.SizeBefore=GetProp(window,"Ditto.Probe.WM_SIZE").ToInt64();
             if(!GetWindowRect(window,out frame.Before)) throw new InvalidOperationException("Cannot read fast capture initial geometry");
             frame.GeometryBeforeMs=clock.ElapsedMilliseconds;
-            if(frame.TraceBefore!=null) frame.BlitStartTick=Stopwatch.GetTimestamp();
+            if(frame.CaptureTiming) frame.BlitStartTick=Stopwatch.GetTimestamp();
             if(!BitBlt(memory,0,0,width,height,screen,bounds.Left,bounds.Top,0x00CC0020))
                 throw new InvalidOperationException("Cannot capture native desktop pixels during fast resize");
-            if(frame.TraceAfter!=null) frame.BlitEndTick=Stopwatch.GetTimestamp();
+            if(frame.CaptureTiming) frame.BlitEndTick=Stopwatch.GetTimestamp();
             frame.BlitEndMs=clock.ElapsedMilliseconds;
             if(!GdiFlush())
                 throw new InvalidOperationException("Cannot capture native desktop pixels during fast resize");
@@ -755,7 +756,8 @@ public static class QuickPasteProbe {
             frame.CopyEndMs=clock.ElapsedMilliseconds;
             if(!GetWindowRect(window,out frame.After)) throw new InvalidOperationException("Cannot read fast capture final geometry");
             frame.SizeAfter=GetProp(window,"Ditto.Probe.WM_SIZE").ToInt64();
-            if(frame.TraceAfter!=null) {ReadFastResizeTrace(window,frame.TraceAfter);frame.EndTick=Stopwatch.GetTimestamp();}
+            if(frame.TraceAfter!=null) ReadFastResizeTrace(window,frame.TraceAfter);
+            if(frame.CaptureTiming) frame.EndTick=Stopwatch.GetTimestamp();
             frame.EndMs=clock.ElapsedMilliseconds;frame.GeometryRace=!SameFastBounds(frame.Before,frame.After)||frame.SizeBefore!=frame.SizeAfter;
         }
         public void Dispose() {
@@ -769,6 +771,11 @@ public static class QuickPasteProbe {
         return FastResizeDesktop(window,hitTest,stepPixels,stepDelayMs,radius,false);
     }
     public static FastResizeResult FastResizeDesktop(IntPtr window, int hitTest, int stepPixels, int stepDelayMs, int radius, bool observeTrace) {
+        return FastResizeDesktop(window,hitTest,stepPixels,stepDelayMs,radius,observeTrace,false);
+    }
+    // The separate native control records capture timing without Ditto trace reads.
+    public static FastResizeResult FastResizeDesktop(IntPtr window, int hitTest, int stepPixels, int stepDelayMs, int radius, bool observeTrace, bool captureTimingOnly) {
+        bool captureTiming=observeTrace || captureTimingOnly;
         if(observeTrace && IntPtr.Size!=8) throw new InvalidOperationException("Resize product trace requires the x64 probe");
         if((stepPixels!=24 && stepPixels!=48) || stepDelayMs<1 || stepDelayMs>20 || radius<0 || radius>96)
             throw new InvalidOperationException("Invalid fast resize profile");
@@ -788,8 +795,11 @@ public static class QuickPasteProbe {
         var frames=new FastResizeFrame[result.FrameCapacity];
         for(int i=0;i<frames.Length;i++) frames[i]=new FastResizeFrame {Pixels=new byte[result.Stride*result.Height]};
         result.Baseline=new FastResizeFrame {Pixels=new byte[result.Stride*result.Height]};
+        if(captureTiming) {
+            result.TraceFrequency=Stopwatch.Frequency;result.Baseline.CaptureTiming=true;
+            foreach(FastResizeFrame frame in frames) frame.CaptureTiming=true;
+        }
         if(observeTrace) {
-            result.TraceFrequency=Stopwatch.Frequency;
             result.Baseline.TraceBefore=new FastResizeTrace();result.Baseline.TraceAfter=new FastResizeTrace();
             foreach(FastResizeFrame frame in frames) {frame.TraceBefore=new FastResizeTrace();frame.TraceAfter=new FastResizeTrace();}
         }
@@ -826,7 +836,7 @@ public static class QuickPasteProbe {
             if(!SetCursorPos(start.X,start.Y)) throw new InvalidOperationException("Cannot position fast resize cursor");
             Thread.Sleep(30);if(!GetCursorPos(out result.StartCursor) || result.StartCursor.X!=start.X || result.StartCursor.Y!=start.Y)
                 throw new InvalidOperationException("Fast resize start cursor was clamped");
-            if(observeTrace) result.ClockOriginTick=Stopwatch.GetTimestamp();
+            if(captureTiming) result.ClockOriginTick=Stopwatch.GetTimestamp();
             clock.Start();sampler.Start();started=true;
             if(!ready.WaitOne(2000)) throw new InvalidOperationException("Fast desktop sampler did not initialize");
             if(captureError!=null) throw new InvalidOperationException("Fast desktop sampler initialization failed",captureError);
@@ -1964,6 +1974,9 @@ function Convert-FastResizeFrame($Frame, [int]$Index, [string]$Phase='baseline')
             before=$(if ($null -ne $Frame.TraceBefore) { Convert-FastResizeTraceSnapshot $Frame.TraceBefore } else { $null });
             after=$(if ($null -ne $Frame.TraceAfter) { Convert-FastResizeTraceSnapshot $Frame.TraceAfter } else { $null })}
     }
+    if ($Frame.CaptureTiming -and $null -eq $Frame.TraceBefore -and $null -eq $Frame.TraceAfter) {
+        $result['captureTiming'] = [ordered]@{startTick=[long]$Frame.StartTick;blitStartTick=[long]$Frame.BlitStartTick;blitEndTick=[long]$Frame.BlitEndTick;endTick=[long]$Frame.EndTick}
+    }
     return $result
 }
 
@@ -2075,8 +2088,9 @@ function Get-ResizeDiagnosticErrors($Before, $After, [ValidateRange(0,6)][int]$M
 
 function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$LogicalRadius,
     [string]$OutputDirectory = '', [ValidateNotNullOrEmpty()][ValidateSet('left','right','top','bottom')][string[]]$Edges = @('left','right','top','bottom'),
-    [ValidateNotNullOrEmpty()][ValidateSet(24,48)][int[]]$StepPixels = @(24,48), [Nullable[int]]$DiagnosticMode = $null) {
+    [ValidateNotNullOrEmpty()][ValidateSet(24,48)][int[]]$StepPixels = @(24,48), [Nullable[int]]$DiagnosticMode = $null, [switch]$CaptureTimingOnly) {
     if ($null -ne $DiagnosticMode -and $DiagnosticMode -notin 0..6) { throw 'Invalid resize diagnostic mode' }
+    if ($CaptureTimingOnly -and $null -ne $DiagnosticMode) { throw 'Timing-only control capture cannot use a Ditto diagnostic mode' }
     $folder = if ($OutputDirectory) { $OutputDirectory } else { Join-Path $PWD 'checks/fast-resize' }
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
     if ($null -eq $script:fastResizeCases) { $script:fastResizeCases = [Collections.Generic.List[object]]::new() }
@@ -2099,6 +2113,8 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                 if ($null -ne $DiagnosticMode) { $diagnosticBefore = Get-ResizeDiagnosticState $Window }
                 $drag = if ($null -ne $DiagnosticMode) {
                     [QuickPasteProbe]::FastResizeDesktop($Window,$target[0],$profile[0],$profile[1],$radius,$true)
+                } elseif ($CaptureTimingOnly) {
+                    [QuickPasteProbe]::FastResizeDesktop($Window,$target[0],$profile[0],$profile[1],$radius,$false,$true)
                 } else { [QuickPasteProbe]::FastResizeDesktop($Window,$target[0],$profile[0],$profile[1],$radius) }
                 if ($null -ne $DiagnosticMode) { $diagnosticAfter = Get-ResizeDiagnosticState $Window }
                 $archiveName = "$name.frames.bgr.gz"
@@ -2208,6 +2224,11 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                         meaning='Read-only product layout/nonclient/client/position completion counters and QPC timestamps. Completion does not establish DWM presentation; interrupted or changed publications are retained without retry.'}
                     $result['resizeDiagnostic'] = [ordered]@{mode=[int]$DiagnosticMode;before=$diagnosticBefore;after=$diagnosticAfter;
                         applyDelta=($diagnosticAfter.applyCount-$diagnosticBefore.applyCount);baseNcResult=($diagnosticAfter.baseNcProperty-1);effectiveNcResult=($diagnosticAfter.effectiveNcProperty-1)}
+                }
+                if ($CaptureTimingOnly) {
+                    $result['captureTiming'] = [ordered]@{schemaVersion=1;clock='QPC';frequency=[long]$drag.TraceFrequency;clockOriginTick=[long]$drag.ClockOriginTick;
+                        meaning='Timing-only capture of a separate native single-window control; no Ditto product trace is read.'}
+                    $result.coverage = 'Independent native single-window control using the unchanged 192-step real mouse trajectory, six peak holds, speed, pixel and sampling gates. All raw frames and QPC capture intervals are retained. The control has no Ditto child windows, custom nonclient surfaces, database or clipboard behavior; observations cannot alone identify the desktop compositor or screen capture as the cause.'
                 }
                 $result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $folder "$name.json") -Encoding utf8
                 $script:fastResizeCases.Add([ordered]@{name=$name;file="$name.json";passed=$result.passed})

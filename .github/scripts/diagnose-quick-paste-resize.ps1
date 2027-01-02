@@ -61,8 +61,8 @@ function Assert-ResizeDiagnosticHost {
 }
 
 function Get-ResizeDiagnosticPlan {
-    $descriptions = @{0='baseline with layout and paint completion telemetry';6='WS_EX_COMPOSITED with layout and paint completion telemetry'}
-    foreach ($mode in 0,6) {
+    $descriptions = @{0='baseline with layout and paint completion telemetry'}
+    foreach ($mode in 0) {
         foreach ($configuration in 'default','caption-top-native-scrollbar') {
             $radius = if ($configuration -eq 'default') { 12 } else { 24 }
             $options = if ($configuration -eq 'default') { @() } else { @('QuickPasteCornerRadius=24','CaptionPos=4','UseModernScrollBar=0','ShowScrollBar=1') }
@@ -91,11 +91,11 @@ function Invoke-ResizeDiagnosticMatrix([string]$OutputRoot) {
     $portableDirectories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $report = [ordered]@{schemaVersion=2;kind='isolated-resize-diagnostic-matrix';commit=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;
         executableSha256=(Get-FileHash -LiteralPath 'dist/Ditto/Ditto.exe' -Algorithm SHA256).Hash.ToLowerInvariant();
-        expectedScenarios=4;expectedCases=8;completedScenarios=0;completedCases=0;stage='starting';activeScenario=$null;passed=$false;
+        expectedScenarios=2;expectedCases=4;completedScenarios=0;completedCases=0;stage='starting';activeScenario=$null;passed=$false;
         liveDragging=[ordered]@{original=$null;enabled=$null;restored=$null;persistedToProfile=$false;broadcast=$false};
         environmentRestored=$false;dpiContextRestored=$false;failures=@();scenarios=@();updatedAtUtc=$null;
         initialProcessCheck=$initialProcessCheck;postScenarioProcessChecks=@();
-        coverage='Independent temporary portable process and synthetic database for baseline mode 0 and WS_EX_COMPOSITED mode 6 in two configurations. The existing 192-step bottom/left24 profiles, held-peak observations, native BitBlt captures and all speed/pixel/sampling gates are reused unchanged. Opt-in layout, nonclient/client paint and window-position completion telemetry is sampled before and after capture with sequence consistency and race evidence retained. Completion telemetry describes application processing and does not establish an atomic screen capture or DWM presentation. WS_EX_COMPOSITED is a controlled descendant-painting comparison, not a shipping default or an assumed nonclient repair.'}
+        coverage='Independent temporary portable process and synthetic database for baseline mode 0 in two configurations. The earlier mode 6 baseline produced static icon black blocks and remains a failed comparison; it is not repeated in this active matrix. The existing 192-step bottom/left24 profiles, held-peak observations, native BitBlt captures and all speed/pixel/sampling gates are reused unchanged. Opt-in layout, nonclient/client paint and window-position completion telemetry is sampled before and after capture with sequence consistency and race evidence retained. Completion telemetry describes application processing and does not establish an atomic screen capture or DWM presentation. WS_EX_COMPOSITED is a controlled descendant-painting comparison, not a shipping default or an assumed nonclient repair.'}
     try {
         $env:DITTO_QUICK_PASTE_PROBE = '1'
         $previousDpiContext = [QuickPasteProbe]::SetThreadDpiAwarenessContext([IntPtr](-4))
@@ -187,7 +187,7 @@ function Invoke-ResizeDiagnosticMatrix([string]$OutputRoot) {
         $report.stage = 'completed'
         $report.failures = $failures.ToArray()
         $report.scenarios = $runs.ToArray()
-        $report.passed = $failures.Count -eq 0 -and $report.completedScenarios -eq 4 -and $report.completedCases -eq 8
+        $report.passed = $failures.Count -eq 0 -and $report.completedScenarios -eq 2 -and $report.completedCases -eq 4
         Save-ResizeDiagnosticCheckpoint $OutputRoot $report
     }
     if (!$report.passed) { throw "Isolated resize diagnostics failed: $($failures -join '; ')" }

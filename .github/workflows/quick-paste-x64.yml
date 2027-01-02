@@ -45,6 +45,11 @@ jobs:
         shell: pwsh
         timeout-minutes: 6
         run: ./.github/scripts/diagnose-quick-paste-resize.ps1
+      - name: Observe an independent native resize control
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 3
+        run: ./.github/scripts/test-native-resize-control.ps1
       - name: Upload window checks separately
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -59,6 +64,14 @@ jobs:
         with:
           name: Resize-Diagnostics-checks
           path: resize-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload native control observations separately
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Native-Control-checks
+          path: native-control/
           if-no-files-found: ignore
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
