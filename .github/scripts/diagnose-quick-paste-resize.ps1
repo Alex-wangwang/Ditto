@@ -3,9 +3,61 @@ param([switch]$DefinitionsOnly)
 
 $ErrorActionPreference = 'Stop'
 
+function Get-ResizeDiagnosticProcessSnapshot {
+    $rows = [Collections.Generic.List[object]]::new()
+    $lookupErrors = @()
+    $processes = @(Get-Process -Name Ditto -ErrorAction SilentlyContinue -ErrorVariable lookupErrors)
+    foreach ($lookupError in $lookupErrors) {
+        if ($lookupError.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenName,*') {
+            $rows.Add([ordered]@{processId=$null;hasExited=$null;path=$null;error=$lookupError.ToString();disposed=$true;blocks=$true})
+        }
+    }
+    foreach ($process in $processes) {
+        $row = [ordered]@{processId=$null;hasExited=$null;path=$null;error=$null;disposed=$false;blocks=$true}
+        try {
+            $row.processId = $process.Id
+            $process.Refresh()
+            $row.hasExited = $process.HasExited
+            if ($row.hasExited -isnot [bool]) { throw 'Process exit state was unavailable' }
+            if (!$row.hasExited) {
+                $row.path = $process.Path
+                if (!$row.path) { throw 'Active process path was unavailable' }
+            }
+            $row.blocks = !$row.hasExited
+        } catch { $row.error = $_.Exception.ToString() }
+        finally {
+            try { $process.Dispose(); $row.disposed = $true }
+            catch { $row.error = "$(($row.error)) Dispose: $($_.Exception.Message)"; $row.blocks = $true }
+        }
+        $rows.Add($row)
+    }
+    return $rows.ToArray()
+}
+
+function Wait-ResizeDiagnosticProcessExit([ValidateRange(0,10000)][int]$TimeoutMs = 5000,
+    [ValidateRange(1,250)][int]$PollIntervalMs = 50) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $samples = [Collections.Generic.List[object]]::new()
+    do {
+        $processes = @(Get-ResizeDiagnosticProcessSnapshot)
+        $samples.Add([ordered]@{elapsedMs=[long]$clock.ElapsedMilliseconds;processes=$processes})
+        $active = @($processes | Where-Object {$_.blocks})
+        if (@($processes | Where-Object {!$_.disposed}).Count) { break }
+        if ($active.Count -eq 0) {
+            return [ordered]@{passed=$true;timeoutMs=$TimeoutMs;pollIntervalMs=$PollIntervalMs;elapsedMs=[long]$clock.ElapsedMilliseconds;samples=$samples.ToArray()}
+        }
+        if ($clock.ElapsedMilliseconds -ge $TimeoutMs) { break }
+        [int]$remaining = $TimeoutMs - [int]$clock.ElapsedMilliseconds
+        Start-Sleep -Milliseconds ([math]::Max(1,[math]::Min($PollIntervalMs,$remaining)))
+    } while ($true)
+    return [ordered]@{passed=$false;timeoutMs=$TimeoutMs;pollIntervalMs=$PollIntervalMs;elapsedMs=[long]$clock.ElapsedMilliseconds;samples=$samples.ToArray()}
+}
+
 function Assert-ResizeDiagnosticHost {
-    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-        (Get-Process -Name Ditto -ErrorAction SilentlyContinue)) { throw 'Expected an isolated GitHub runner for resize diagnostics' }
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Expected an isolated GitHub runner for resize diagnostics' }
+    $state = Wait-ResizeDiagnosticProcessExit -TimeoutMs 0
+    if (!$state.passed) { throw "Expected no active or unreadable Ditto processes: $($state | ConvertTo-Json -Depth 8 -Compress)" }
+    return $state
 }
 
 function Get-ResizeDiagnosticPlan {
@@ -25,7 +77,7 @@ function Save-ResizeDiagnosticCheckpoint([string]$OutputRoot, $Report) {
 }
 
 function Invoke-ResizeDiagnosticMatrix([string]$OutputRoot) {
-    Assert-ResizeDiagnosticHost
+    $initialProcessCheck = Assert-ResizeDiagnosticHost
     $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
     New-Item -ItemType Directory -Path $OutputRoot -Force | Out-Null
     $previousProbe = $env:DITTO_QUICK_PASTE_PROBE
@@ -34,6 +86,7 @@ function Invoke-ResizeDiagnosticMatrix([string]$OutputRoot) {
     $previousDpiContext = [IntPtr]::Zero
     $dpiChanged = $false
     $runs = [Collections.Generic.List[object]]::new()
+    $processChecks = [Collections.Generic.List[object]]::new()
     $failures = [Collections.Generic.List[string]]::new()
     $portableDirectories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $report = [ordered]@{schemaVersion=1;kind='isolated-resize-diagnostic-matrix';commit=$env:GITHUB_SHA;run=$env:GITHUB_RUN_ID;
@@ -41,6 +94,7 @@ function Invoke-ResizeDiagnosticMatrix([string]$OutputRoot) {
         expectedScenarios=12;expectedCases=24;completedScenarios=0;completedCases=0;stage='starting';activeScenario=$null;passed=$false;
         liveDragging=[ordered]@{original=$null;enabled=$null;restored=$null;persistedToProfile=$false;broadcast=$false};
         environmentRestored=$false;dpiContextRestored=$false;failures=@();scenarios=@();updatedAtUtc=$null;
+        initialProcessCheck=$initialProcessCheck;postScenarioProcessChecks=@();
         coverage='Independent temporary portable process and synthetic database for every mode/configuration. The existing 192-step bottom/left24 profiles, held-peak observations, native captures and all speed/pixel/sampling gates are reused unchanged. Diagnostic overrides are not shipping defaults. Captures can cross painting/composition; geometry stability does not prove presentation stability.'}
     try {
         $env:DITTO_QUICK_PASTE_PROBE = '1'
@@ -99,7 +153,14 @@ function Invoke-ResizeDiagnosticMatrix([string]$OutputRoot) {
                 Save-ResizeDiagnosticCheckpoint $OutputRoot $report
             }
             # The scenario's existing finally exits its own app before the next portable copy starts.
-            if (Get-Process -Name Ditto -ErrorAction SilentlyContinue) { throw 'A diagnostic Ditto process survived its scenario cleanup' }
+            $processCheck = Wait-ResizeDiagnosticProcessExit
+            $processCheck.scenario = $scenarioName
+            $processChecks.Add($processCheck)
+            $report.postScenarioProcessChecks = $processChecks.ToArray()
+            Save-ResizeDiagnosticCheckpoint $OutputRoot $report
+            if (!$processCheck.passed) {
+                throw "A diagnostic Ditto process remained active or unreadable after $($processCheck.timeoutMs)ms: $($processCheck.samples[-1] | ConvertTo-Json -Depth 6 -Compress)"
+            }
         }
     } catch {
         $failures.Add("matrix: $($_.Exception.Message)")
@@ -133,6 +194,6 @@ function Invoke-ResizeDiagnosticMatrix([string]$OutputRoot) {
 }
 
 if ($DefinitionsOnly) { return }
-Assert-ResizeDiagnosticHost
+[void](Assert-ResizeDiagnosticHost)
 . (Join-Path $PSScriptRoot 'test-quick-paste.ps1') -DefinitionsOnly
 Invoke-ResizeDiagnosticMatrix (Join-Path $PWD 'resize-diagnostics')

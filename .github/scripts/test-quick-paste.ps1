@@ -2781,12 +2781,25 @@ function Test-GroupPanel([IntPtr]$Popup, [IntPtr]$List, [int]$ProcessId, [int]$R
 
 function Invoke-ProbeCommand([string]$Exe, [string]$Argument, [string]$Directory) {
     $command = Start-Process $Exe -ArgumentList $Argument -WorkingDirectory $Directory -WindowStyle Hidden -PassThru
+    $commandFailure = $null
     try {
         if (!$command.WaitForExit(10000)) { throw "Isolated Ditto command $Argument did not return within 10 seconds" }
         if ($command.ExitCode -ne 0) { throw "Isolated Ditto command $Argument exited with $($command.ExitCode)" }
+    } catch {
+        $commandFailure = $_
+        throw
     } finally {
-        if (!$command.HasExited) { $command.Kill(); [void]$command.WaitForExit(5000) }
-        $command.Dispose()
+        $cleanupErrors = [Collections.Generic.List[Exception]]::new()
+        try {
+            if (!$command.HasExited) { $command.Kill(); [void]$command.WaitForExit(5000) }
+        } catch { $cleanupErrors.Add($_.Exception) }
+        finally {
+            try { $command.Dispose() } catch { $cleanupErrors.Add($_.Exception) }
+        }
+        if ($cleanupErrors.Count) {
+            if ($null -ne $commandFailure) { $cleanupErrors.Insert(0,$commandFailure.Exception) }
+            throw [AggregateException]::new('Isolated command failed during cleanup', $cleanupErrors.ToArray())
+        }
     }
 }
 
@@ -2802,7 +2815,10 @@ function Test-QuickPaste([string]$Name, [int]$Radius, [string[]]$Options, [bool]
       'DisableRecieve=1', 'CheckForUpdates=0', 'ShowStartupMessage=0', 'DoNotHideOnDeactivate=1',
       'LanguageFile=Chinese Simplified', 'DrawThumbnail=0', 'ShowAllClipsInMainList=1', "ShowGroupsInMainList=$([int]($Name -eq 'custom-colors'))") + $Options | Set-Content -LiteralPath $settings -Encoding Unicode
     Write-Host "Starting isolated test for $Name"
+    $ownedApps = [Collections.Generic.List[object]]::new()
     $app = Start-Process $exe -ArgumentList '/Disconnect' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+    $ownedApps.Add($app)
+    $scenarioFailure = $null
     try {
         if ($null -ne $ResizeDiagnostic) {
             $diagnosticProcess = [ordered]@{mode=$ResizeDiagnostic.mode;configuration=$Name;processId=$app.Id;temporaryPortableDirectory=$dir;
@@ -2922,6 +2938,7 @@ with sqlite3.connect(sys.argv[1]) as db:
                 Invoke-ProbeCommand $exe '/Exit' $dir
                 if (!$app.WaitForExit(5000)) { throw 'The isolated app did not exit before checking saved color persistence' }
                 $app = Start-Process $exe -ArgumentList '/Disconnect' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+                $ownedApps.Add($app)
                 $limit = [DateTime]::UtcNow.AddSeconds(15)
                 do {
                     Start-Sleep -Milliseconds 100
@@ -2960,25 +2977,37 @@ with sqlite3.connect(sys.argv[1]) as db:
         }
         if ($Name -in 'default', 'caption-top-native-scrollbar') { Test-FastDesktopResize $wnd $Name $Radius }
         return $rows
+    } catch {
+        $scenarioFailure = $_
+        throw
     } finally {
+        $cleanupErrors = [Collections.Generic.List[Exception]]::new()
         try {
             if (!$app.HasExited) {
                 try { Invoke-ProbeCommand $exe '/Exit' $dir }
-                catch { Write-Warning "Isolated exit command failed during cleanup: $($_.Exception.Message)" }
+                catch { $cleanupErrors.Add($_.Exception); Write-Warning "Isolated exit command failed during cleanup: $($_.Exception.Message)" }
                 finally {
                     if (!$app.HasExited -and !$app.WaitForExit(5000)) { $app.Kill(); [void]$app.WaitForExit(5000) }
                 }
             }
-        } finally {
-            if ($null -ne $ResizeDiagnostic) {
-                try {
-                    if ($null -ne $diagnosticProcess) {
-                        $diagnosticProcess.cleanupCompleted = $app.HasExited
-                        if ($app.HasExited) { $diagnosticProcess.exitCode = $app.ExitCode }
-                        $diagnosticProcess | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $ResizeDiagnostic.outputDirectory 'process.json') -Encoding utf8
-                    }
-                } finally { $app.Dispose() }
+        } catch { $cleanupErrors.Add($_.Exception) }
+        finally {
+            try {
+                if ($null -ne $ResizeDiagnostic -and $null -ne $diagnosticProcess) {
+                    $diagnosticProcess.cleanupCompleted = $app.HasExited
+                    if ($app.HasExited) { $diagnosticProcess.exitCode = $app.ExitCode }
+                    $diagnosticProcess | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $ResizeDiagnostic.outputDirectory 'process.json') -Encoding utf8
+                }
+            } catch { $cleanupErrors.Add($_.Exception) }
+            finally {
+                foreach ($ownedApp in $ownedApps) {
+                    try { $ownedApp.Dispose() } catch { $cleanupErrors.Add($_.Exception) }
+                }
             }
+        }
+        if ($cleanupErrors.Count) {
+            if ($null -ne $scenarioFailure) { $cleanupErrors.Insert(0,$scenarioFailure.Exception) }
+            throw [AggregateException]::new('Isolated scenario failed during cleanup', $cleanupErrors.ToArray())
         }
     }
 }
