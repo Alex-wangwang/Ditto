@@ -356,6 +356,9 @@ private:
 	bool m_movingControls = false;
 	bool m_interactiveSizing = false;
 	bool m_resizeProbeEnabled = false;
+	int m_resizeDiagnosticMode = -1;
+	UINT_PTR m_resizeDiagnosticApplyCount = 0;
+	UINT_PTR m_resizeDiagnosticPolicyCounts[4]{};
 	UINT_PTR m_resizeProbeCounts[6]{};
 	UINT_PTR m_liveResizePaintCount = 0;
 	void PaintBackground(CDC& dc);

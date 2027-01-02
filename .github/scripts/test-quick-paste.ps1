@@ -1,10 +1,14 @@
 # Run only on a clean GitHub-hosted Windows runner. Never use a desktop user's Ditto instance.
-$ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    (Get-Process -Name Ditto -ErrorAction SilentlyContinue)) { throw 'Expected an isolated GitHub runner' }
+param([switch]$DefinitionsOnly)
 
-# Enable read-only paint counters only in these disposable test processes.
-$env:DITTO_QUICK_PASTE_PROBE = '1'
+$ErrorActionPreference = 'Stop'
+if (!$DefinitionsOnly) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+        (Get-Process -Name Ditto -ErrorAction SilentlyContinue)) { throw 'Expected an isolated GitHub runner' }
+    # Enable read-only paint counters only in these disposable test processes.
+    $env:DITTO_QUICK_PASTE_PROBE = '1'
+    $env:DITTO_QUICK_PASTE_RESIZE_DIAGNOSTIC = $null
+}
 
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
@@ -1126,8 +1130,6 @@ public static class QuickPasteProbe {
 }
 '@
 
-# Inspect physical pixels even if the runner's display scaling changes in the future.
-[void][QuickPasteProbe]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $script:probeResults = [Collections.Generic.List[object]]::new()
 $script:uiColorRgb = [ordered]@{
     ClipPasted=@(170,80,130); SearchMatch=@(180,220,80); SearchFocusBorder=@(210,100,60);
@@ -1905,8 +1907,52 @@ function Get-FastResizeMedian([double[]]$Values) {
     return ($sorted[$middle-1]+$sorted[$middle])/2
 }
 
-function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$LogicalRadius) {
-    $folder = Join-Path $PWD 'checks/fast-resize'
+function Get-ResizeDiagnosticState([IntPtr]$Window) {
+    return [ordered]@{
+        modeProperty=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeDiagnosticMode').ToInt64();
+        applyCount=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeDiagnosticApply').ToInt64();
+        ncApplyCount=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeDiagnosticNcApply').ToInt64();
+        noCopyApplyCount=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeDiagnosticNoCopyApply').ToInt64();
+        flushApplyCount=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeDiagnosticFlushApply').ToInt64();
+        postPosApplyCount=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeDiagnosticPostPosApply').ToInt64();
+        baseNcProperty=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeBaseNcResult').ToInt64();
+        effectiveNcProperty=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeEffectiveNcResult').ToInt64()
+    }
+}
+
+function Get-ResizeDiagnosticErrors($Before, $After, [ValidateRange(0,5)][int]$Mode) {
+    $errors = [Collections.Generic.List[string]]::new()
+    if ($Before.modeProperty -ne $Mode+1 -or $After.modeProperty -ne $Mode+1) { $errors.Add('Resize diagnostic mode property did not match the requested mode') }
+    if ($Mode -eq 0) {
+        if ($Before.applyCount -ne 0 -or $After.applyCount -ne 0) { $errors.Add('Baseline diagnostic mode unexpectedly applied an override') }
+    } elseif ($After.applyCount -le $Before.applyCount) { $errors.Add('Requested resize diagnostic path was not applied during this case') }
+    $activeBranches = switch ($Mode) { 1 { @('noCopyApplyCount') } 2 { @('ncApplyCount') } 3 { @('ncApplyCount','noCopyApplyCount') } 4 { @('flushApplyCount') } 5 { @('postPosApplyCount') } default { @() } }
+    [long]$branchBefore = 0
+    [long]$branchAfter = 0
+    foreach ($branch in 'ncApplyCount','noCopyApplyCount','flushApplyCount','postPosApplyCount') {
+        [long]$delta = $After[$branch]-$Before[$branch]
+        $branchBefore += $Before[$branch]
+        $branchAfter += $After[$branch]
+        if (($branch -in $activeBranches -and $delta -le 0) -or ($branch -notin $activeBranches -and $delta -ne 0)) { $errors.Add("Resize diagnostic branch delta mismatch: $branch") }
+    }
+    if ($Before.applyCount -ne $branchBefore -or $After.applyCount -ne $branchAfter) { $errors.Add('Resize diagnostic total count does not equal the four branch counts') }
+    if ($After.baseNcProperty -lt 1 -or $After.effectiveNcProperty -lt 1) {
+        $errors.Add('Missing resize diagnostic nonclient result properties')
+    } else {
+        [long]$baseResult = $After.baseNcProperty-1
+        [long]$effectiveResult = $After.effectiveNcProperty-1
+        if ($Mode -in 2,3) {
+            if (($effectiveResult -band 0x300) -ne 0x300) { $errors.Add('Diagnostic WVR_REDRAW result was not observed') }
+        } elseif ($effectiveResult -ne $baseResult) { $errors.Add('Unexpected diagnostic change to the nonclient result') }
+    }
+    return $errors.ToArray()
+}
+
+function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$LogicalRadius,
+    [string]$OutputDirectory = '', [ValidateNotNullOrEmpty()][ValidateSet('left','right','top','bottom')][string[]]$Edges = @('left','right','top','bottom'),
+    [ValidateNotNullOrEmpty()][ValidateSet(24,48)][int[]]$StepPixels = @(24,48), [Nullable[int]]$DiagnosticMode = $null) {
+    if ($null -ne $DiagnosticMode -and $DiagnosticMode -notin 0..5) { throw 'Invalid resize diagnostic mode' }
+    $folder = if ($OutputDirectory) { $OutputDirectory } else { Join-Path $PWD 'checks/fast-resize' }
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
     if ($null -eq $script:fastResizeCases) { $script:fastResizeCases = [Collections.Generic.List[object]]::new() }
     $failures = [Collections.Generic.List[string]]::new()
@@ -1914,15 +1960,20 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
     $bounds = [QuickPasteProbe]::FitDragBounds($work)
     [int]$dpi = [QuickPasteProbe]::GetDpiForWindow($Window)
     [int]$radius = [math]::Floor($LogicalRadius*$dpi/96+0.5)
-    foreach ($target in @(@(10,'left'),@(11,'right'),@(12,'top'),@(15,'bottom'))) {
-        foreach ($profile in @(@(24,12,600),@(48,6,1200))) {
+    $targetNumbers = @{left=10;right=11;top=12;bottom=15}
+    foreach ($edge in $Edges) {
+        $target = @($targetNumbers[$edge],$edge)
+        foreach ($stepSize in $StepPixels) {
+            $profile = if ($stepSize -eq 24) { @(24,12,600) } else { @(48,6,1200) }
             $name = "fast-$Configuration-$($target[1])-$($profile[0])"
             [ordered]@{stage='started';name=$name;completedCases=$script:fastResizeCases.Count} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder 'progress.json') -Encoding utf8
             $drag = $null
             try {
                 if (![QuickPasteProbe]::MoveWindow($Window,$bounds.Left,$bounds.Top,($bounds.Right-$bounds.Left),($bounds.Bottom-$bounds.Top),$true)) { throw 'Cannot position fast resize fixture' }
                 Start-Sleep -Milliseconds 120
+                if ($null -ne $DiagnosticMode) { $diagnosticBefore = Get-ResizeDiagnosticState $Window }
                 $drag = [QuickPasteProbe]::FastResizeDesktop($Window,$target[0],$profile[0],$profile[1],$radius)
+                if ($null -ne $DiagnosticMode) { $diagnosticAfter = Get-ResizeDiagnosticState $Window }
                 $archiveName = "$name.frames.bgr.gz"
                 $archivePath = Join-Path $folder $archiveName
                 [QuickPasteProbe]::SaveFastFrameArchive($drag,$archivePath)
@@ -1947,6 +1998,9 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                 [long]$motionDuration = $drag.MotionEndMs-$drag.MotionStartMs
                 [double]$averageSpeed = if ($motionDuration -gt 0) { 1000.0*$drag.MotionPixels/$motionDuration } else { 0 }
                 $errors = [Collections.Generic.List[string]]::new()
+                if ($null -ne $DiagnosticMode) {
+                    foreach ($failure in @(Get-ResizeDiagnosticErrors $diagnosticBefore $diagnosticAfter ([int]$DiagnosticMode))) { $errors.Add($failure) }
+                }
                 if ($drag.InputError) { $errors.Add($drag.InputError) }
                 if ($drag.CaptureError) { $errors.Add($drag.CaptureError) }
                 if (!$drag.FullWindowDragging -or !$drag.EnteredBeforeMovement -or $drag.InputSteps.Length -ne 192) { $errors.Add('Incomplete real fast mouse trajectory') }
@@ -2021,6 +2075,10 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                     files=[ordered]@{archive=$archiveName;archiveSha256=(Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant();images=$images.ToArray()};
                     passed=($errors.Count -eq 0);errors=$errors.ToArray();
                     coverage='Real fast single-edge desktop resize on two bright default-theme configurations, with all 192 fast steps retained and six 120ms held-button peak observations included in average speed. Moving, peak-hold, overlapping and post-release frames are identified separately. Native unmasked fixed-ROI samples retain all pixels, including the 240ms observation after button release; no repaint is forced for capture. Bounds changes or WM_SIZE count changes mark geometry races, whose automatic gates cover only the baseline rounded interior. Stable-geometry samples cover the before/after rounded intersection; baseline-expanded coverage includes peak holds and does not claim the first exposure instant. Immediate previous-frame exposure remains diagnostic. Racing expansion bands, one-pixel lines, nonblack artifacts and intervals between samples remain outside the claim. Physical high DPI and cross-monitor movement are not tested.'}
+                if ($null -ne $DiagnosticMode) {
+                    $result['resizeDiagnostic'] = [ordered]@{mode=[int]$DiagnosticMode;before=$diagnosticBefore;after=$diagnosticAfter;
+                        applyDelta=($diagnosticAfter.applyCount-$diagnosticBefore.applyCount);baseNcResult=($diagnosticAfter.baseNcProperty-1);effectiveNcResult=($diagnosticAfter.effectiveNcProperty-1)}
+                }
                 $result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $folder "$name.json") -Encoding utf8
                 $script:fastResizeCases.Add([ordered]@{name=$name;file="$name.json";passed=$result.passed})
                 if (!$result.passed) { $failures.Add("$($name): $($errors -join '; ')") }
@@ -2732,7 +2790,8 @@ function Invoke-ProbeCommand([string]$Exe, [string]$Argument, [string]$Directory
     }
 }
 
-function Test-QuickPaste([string]$Name, [int]$Radius, [string[]]$Options, [bool]$PreviewOnly = $false, [hashtable]$PreviewSpec = $null) {
+function Test-QuickPaste([string]$Name, [int]$Radius, [string[]]$Options, [bool]$PreviewOnly = $false, [hashtable]$PreviewSpec = $null, [hashtable]$ResizeDiagnostic = $null) {
+    if ($null -ne $ResizeDiagnostic -and ($ResizeDiagnostic.mode -isnot [int] -or $ResizeDiagnostic.mode -notin 0..5 -or !$ResizeDiagnostic.outputDirectory)) { throw 'Invalid isolated resize diagnostic options' }
     $dir = Join-Path $env:RUNNER_TEMP ("ditto-" + [guid]::NewGuid())
     Copy-Item -LiteralPath 'dist/Ditto' -Destination $dir -Recurse
     $settings = Join-Path $dir 'Ditto.Settings'
@@ -2745,6 +2804,12 @@ function Test-QuickPaste([string]$Name, [int]$Radius, [string[]]$Options, [bool]
     Write-Host "Starting isolated test for $Name"
     $app = Start-Process $exe -ArgumentList '/Disconnect' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
     try {
+        if ($null -ne $ResizeDiagnostic) {
+            $diagnosticProcess = [ordered]@{mode=$ResizeDiagnostic.mode;configuration=$Name;processId=$app.Id;temporaryPortableDirectory=$dir;
+                executableSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant();startedAtUtc=[DateTime]::UtcNow.ToString('o');
+                popup=$null;list=$null;initialProperties=$null;finalProperties=$null;cleanupCompleted=$false;exitCode=$null}
+            $diagnosticProcess | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $ResizeDiagnostic.outputDirectory 'process.json') -Encoding utf8
+        }
         $limit = [DateTime]::UtcNow.AddSeconds(20)
         while ((Get-Content -Raw -LiteralPath $settings) -notmatch '(?m)^MainhWnd=[1-9]') {
             if ($app.HasExited -or [DateTime]::UtcNow -gt $limit) { throw "Ditto failed to start for $Name, exit code $($app.ExitCode), database exists $(Test-Path -LiteralPath $db)" }
@@ -2792,6 +2857,15 @@ with sqlite3.connect(sys.argv[1]) as db:
             $count = if ($list -ne [IntPtr]::Zero) { [QuickPasteProbe]::SendMessage($list, 0x1004, 0, 0).ToInt32() } else { 0 } # LVM_GETITEMCOUNT
             if ($app.HasExited -or [DateTime]::UtcNow -gt $limit) { throw "Popup not ready for $Name, handle $wnd, count $count" }
         } until ($owner -eq $app.Id -and [QuickPasteProbe]::IsWindowVisible($wnd) -and $count -eq $(if ($Name -eq 'custom-colors') { 12 } else { 11 }))
+        if ($null -ne $ResizeDiagnostic) {
+            $diagnosticProcess.popup = $wnd.ToInt64()
+            $diagnosticProcess.list = $list.ToInt64()
+            $diagnosticProcess.initialProperties = Get-ResizeDiagnosticState $wnd
+            try {
+                Test-FastDesktopResize $wnd $Name $Radius -OutputDirectory $ResizeDiagnostic.outputDirectory -Edges @('bottom','left') -StepPixels @(24) -DiagnosticMode $ResizeDiagnostic.mode
+            } finally { $diagnosticProcess.finalProperties = Get-ResizeDiagnosticState $wnd }
+            return 0
+        }
         if ($PreviewOnly) {
             $previewErrors=[Collections.Generic.List[string]]::new()
             $previewErrorDetails=[Collections.Generic.List[object]]::new()
@@ -2887,11 +2961,23 @@ with sqlite3.connect(sys.argv[1]) as db:
         if ($Name -in 'default', 'caption-top-native-scrollbar') { Test-FastDesktopResize $wnd $Name $Radius }
         return $rows
     } finally {
-        if (!$app.HasExited) {
-            try { Invoke-ProbeCommand $exe '/Exit' $dir }
-            catch { Write-Warning "Isolated exit command failed during cleanup: $($_.Exception.Message)" }
-            finally {
-                if (!$app.HasExited -and !$app.WaitForExit(5000)) { $app.Kill(); [void]$app.WaitForExit(5000) }
+        try {
+            if (!$app.HasExited) {
+                try { Invoke-ProbeCommand $exe '/Exit' $dir }
+                catch { Write-Warning "Isolated exit command failed during cleanup: $($_.Exception.Message)" }
+                finally {
+                    if (!$app.HasExited -and !$app.WaitForExit(5000)) { $app.Kill(); [void]$app.WaitForExit(5000) }
+                }
+            }
+        } finally {
+            if ($null -ne $ResizeDiagnostic) {
+                try {
+                    if ($null -ne $diagnosticProcess) {
+                        $diagnosticProcess.cleanupCompleted = $app.HasExited
+                        if ($app.HasExited) { $diagnosticProcess.exitCode = $app.ExitCode }
+                        $diagnosticProcess | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $ResizeDiagnostic.outputDirectory 'process.json') -Encoding utf8
+                    }
+                } finally { $app.Dispose() }
             }
         }
     }
@@ -2943,6 +3029,11 @@ function Invoke-PreviewScenario([string]$Name, [int]$ConfiguredRadius, [int]$Res
     }
 }
 
+# Loading definitions compiles helpers without starting Ditto, moving input, or changing display settings.
+if ($DefinitionsOnly) { return }
+
+# Inspect physical pixels even if the runner's display scaling changes in the future.
+[void][QuickPasteProbe]::SetThreadDpiAwarenessContext([IntPtr](-4))
 New-Item -ItemType Directory -Path checks -Force | Out-Null
 $script:scenarioFailures = [Collections.Generic.List[string]]::new()
 $script:previewChecks = [Collections.Generic.List[object]]::new()

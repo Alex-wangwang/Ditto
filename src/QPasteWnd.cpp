@@ -403,7 +403,21 @@ BOOL CQPasteWnd::Create(CRect rect, CWnd* pParentWnd)
 {
 	wchar_t probe[2]{};
 	m_resizeProbeEnabled = ::GetEnvironmentVariableW(L"DITTO_QUICK_PASTE_PROBE", probe, 2) == 1 && probe[0] == L'1';
-	return CWndEx::Create(rect, pParentWnd, false);
+	// Controlled comparisons are confined to explicitly opted-in CI processes.
+	// No resize policy changes in ordinary runs or the standard regression.
+	m_resizeDiagnosticMode = -1;
+	m_resizeDiagnosticApplyCount = 0;
+	for (UINT_PTR& count : m_resizeDiagnosticPolicyCounts)
+		count = 0;
+	wchar_t diagnostic[2]{};
+	if (m_resizeProbeEnabled &&
+		::GetEnvironmentVariableW(L"DITTO_QUICK_PASTE_RESIZE_DIAGNOSTIC", diagnostic, 2) == 1 &&
+		diagnostic[0] >= L'0' && diagnostic[0] <= L'5')
+		m_resizeDiagnosticMode = diagnostic[0] - L'0';
+	const BOOL created = CWndEx::Create(rect, pParentWnd, false);
+	if (created && m_resizeDiagnosticMode >= 0)
+		::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticMode", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(m_resizeDiagnosticMode + 1)));
+	return created;
 }
 
 // Only the isolated CI process opts into these integer counters. No clip data
@@ -423,9 +437,60 @@ LRESULT CQPasteWnd::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
 				::RemovePropW(m_hWnd, names[i]);
 		}
 		if (message == WM_NCDESTROY)
+		{
 			::RemovePropW(m_hWnd, L"Ditto.Probe.LiveResizePaint");
+			static const wchar_t* diagnosticNames[] = { L"Ditto.Probe.ResizeDiagnosticMode", L"Ditto.Probe.ResizeDiagnosticApply",
+				L"Ditto.Probe.ResizeBaseNcResult", L"Ditto.Probe.ResizeEffectiveNcResult",
+				L"Ditto.Probe.ResizeDiagnosticNcApply", L"Ditto.Probe.ResizeDiagnosticNoCopyApply",
+				L"Ditto.Probe.ResizeDiagnosticFlushApply", L"Ditto.Probe.ResizeDiagnosticPostPosApply" };
+			for (const wchar_t* name : diagnosticNames)
+				::RemovePropW(m_hWnd, name);
+		}
 	}
-	return CWndEx::WindowProc(message, wParam, lParam);
+	// Let MFC and the custom frame complete their usual message processing first.
+	// Region changes can reenter position messages while MoveControls is active.
+	const bool repaintAfterPosition = m_resizeDiagnosticMode == 5 && m_interactiveSizing && !m_movingControls &&
+		message == WM_WINDOWPOSCHANGED && lParam != 0 &&
+		(reinterpret_cast<WINDOWPOS*>(lParam)->flags & SWP_NOSIZE) == 0;
+	LRESULT result = CWndEx::WindowProc(message, wParam, lParam);
+	if (m_resizeDiagnosticMode >= 0 && m_interactiveSizing)
+	{
+		if (message == WM_NCCALCSIZE && wParam != FALSE)
+		{
+			::SetPropW(m_hWnd, L"Ditto.Probe.ResizeBaseNcResult", reinterpret_cast<HANDLE>(result + 1));
+			if (m_resizeDiagnosticMode == 2 || m_resizeDiagnosticMode == 3)
+			{
+				result = WVR_REDRAW;
+				::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticNcApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticPolicyCounts[0]));
+				::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticApplyCount));
+			}
+			::SetPropW(m_hWnd, L"Ditto.Probe.ResizeEffectiveNcResult", reinterpret_cast<HANDLE>(result + 1));
+		}
+		if (message == WM_WINDOWPOSCHANGING && lParam != 0 &&
+			(m_resizeDiagnosticMode == 1 || m_resizeDiagnosticMode == 3))
+		{
+			WINDOWPOS* position = reinterpret_cast<WINDOWPOS*>(lParam);
+			if ((position->flags & SWP_NOSIZE) == 0)
+			{
+				position->flags |= SWP_NOCOPYBITS;
+				::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticNoCopyApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticPolicyCounts[1]));
+				::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticApplyCount));
+			}
+		}
+		if (repaintAfterPosition)
+		{
+			// This comparison differs from mode 0 only in the final repaint point.
+			m_movingControls = true;
+			const BOOL painted = RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_NOERASE);
+			m_movingControls = false;
+			if (painted)
+			{
+				::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticPostPosApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticPolicyCounts[3]));
+				::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticApplyCount));
+			}
+		}
+	}
+	return result;
 }
 
 int CQPasteWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
@@ -990,6 +1055,11 @@ void CQPasteWnd::MoveControls()
 		// a separate erase pass or exposing a partially positioned child tree.
 		if (RedrawWindow(NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN) && m_resizeProbeEnabled)
 			::SetPropW(m_hWnd, L"Ditto.Probe.LiveResizePaint", reinterpret_cast<HANDLE>(++m_liveResizePaintCount));
+		if (m_resizeDiagnosticMode == 4 && ::GdiFlush())
+		{
+			::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticFlushApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticPolicyCounts[2]));
+			::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticApplyCount));
+		}
 	}
 	m_movingControls = false;
 }

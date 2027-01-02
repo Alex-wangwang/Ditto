@@ -23,6 +23,7 @@ jobs:
       - name: Build Release x64
         run: msbuild CP_Main_10.sln /m /p:Configuration=Release /p:Platform=x64 /verbosity:minimal
       - name: Assemble portable app
+        id: assemble
         shell: pwsh
         run: |
           $out = 'dist/Ditto'
@@ -39,12 +40,25 @@ jobs:
         shell: pwsh
         timeout-minutes: 10
         run: ./.github/scripts/test-quick-paste.ps1
+      - name: Compare isolated resize rendering policies
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 6
+        run: ./.github/scripts/diagnose-quick-paste-resize.ps1
       - name: Upload window checks separately
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Quick-Paste-checks
           path: checks/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload resize diagnostic comparisons
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Resize-Diagnostics-checks
+          path: resize-diagnostics/
           if-no-files-found: ignore
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
