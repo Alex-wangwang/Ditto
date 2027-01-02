@@ -580,7 +580,42 @@ public static class QuickPasteProbe {
         }
         return new int[] { count, mismatches };
     }
+    public sealed class FastResizeTrace {
+        public long ReadStartTick, ReadEndTick, SequenceBefore, SequenceAfter, Version, Frequency, PublishFailures;
+        public long LayoutBegin, LayoutDone, LayoutTick, LayoutWidth, LayoutHeight;
+        public long NcDone, NcTick, NcWidth, NcHeight, ClientDone, ClientTick, ClientWidth, ClientHeight;
+        public long PositionDone, PositionTick, PositionWidth, PositionHeight;
+    }
+    public static void ReadFastResizeTrace(IntPtr window, FastResizeTrace trace) {
+        // Read once without messaging or retrying. Changed/odd sequences remain
+        // evidence of an interrupted publication, not repaired by observation.
+        trace.ReadStartTick=Stopwatch.GetTimestamp();
+        trace.SequenceBefore=GetProp(window,"Ditto.Probe.ResizeTraceSequence").ToInt64();
+        trace.Version=GetProp(window,"Ditto.Probe.ResizeTraceVersion").ToInt64();
+        trace.Frequency=GetProp(window,"Ditto.Probe.ResizeTraceFrequency").ToInt64();
+        trace.PublishFailures=GetProp(window,"Ditto.Probe.ResizeTracePublishFailures").ToInt64();
+        trace.LayoutBegin=GetProp(window,"Ditto.Probe.ResizeTraceLayoutBegin").ToInt64();
+        trace.LayoutDone=GetProp(window,"Ditto.Probe.ResizeTraceLayoutDone").ToInt64();
+        trace.LayoutTick=GetProp(window,"Ditto.Probe.ResizeTraceLayoutTick").ToInt64();
+        trace.LayoutWidth=GetProp(window,"Ditto.Probe.ResizeTraceLayoutWidth").ToInt64();
+        trace.LayoutHeight=GetProp(window,"Ditto.Probe.ResizeTraceLayoutHeight").ToInt64();
+        trace.NcDone=GetProp(window,"Ditto.Probe.ResizeTraceNcDone").ToInt64();
+        trace.NcTick=GetProp(window,"Ditto.Probe.ResizeTraceNcTick").ToInt64();
+        trace.NcWidth=GetProp(window,"Ditto.Probe.ResizeTraceNcWidth").ToInt64();
+        trace.NcHeight=GetProp(window,"Ditto.Probe.ResizeTraceNcHeight").ToInt64();
+        trace.ClientDone=GetProp(window,"Ditto.Probe.ResizeTraceClientDone").ToInt64();
+        trace.ClientTick=GetProp(window,"Ditto.Probe.ResizeTraceClientTick").ToInt64();
+        trace.ClientWidth=GetProp(window,"Ditto.Probe.ResizeTraceClientWidth").ToInt64();
+        trace.ClientHeight=GetProp(window,"Ditto.Probe.ResizeTraceClientHeight").ToInt64();
+        trace.PositionDone=GetProp(window,"Ditto.Probe.ResizeTracePositionDone").ToInt64();
+        trace.PositionTick=GetProp(window,"Ditto.Probe.ResizeTracePositionTick").ToInt64();
+        trace.PositionWidth=GetProp(window,"Ditto.Probe.ResizeTracePositionWidth").ToInt64();
+        trace.PositionHeight=GetProp(window,"Ditto.Probe.ResizeTracePositionHeight").ToInt64();
+        trace.SequenceAfter=GetProp(window,"Ditto.Probe.ResizeTraceSequence").ToInt64();
+        trace.ReadEndTick=Stopwatch.GetTimestamp();
+    }
     public sealed class FastResizeFrame {
+        public long StartTick, BlitStartTick, BlitEndTick, EndTick; public FastResizeTrace TraceBefore, TraceAfter;
         public long StartMs, GeometryBeforeMs, BlitEndMs, FlushEndMs, CopyEndMs, EndMs, SizeBefore, SizeAfter;
         public Rect Before, After; public bool GeometryRace;
         public byte[] Pixels; public int CheckedPixels, EdgePixels, ExposedPixels, BaselineExpandedPixels;
@@ -594,6 +629,7 @@ public static class QuickPasteProbe {
     public sealed class FastResizeResult {
         public int HitTest, StepPixels, StepDelayMs, Cycles, FrameCapacity, Width, Height, Stride, Radius;
         public int MinimumSamplePeriodMs, HoldEveryCycles, HoldDurationMs, PostReleaseMs;
+        public long ClockOriginTick, TraceFrequency;
         public Rect Before, After, WorkArea, CaptureBounds; public Point StartCursor;
         public bool FullWindowDragging, EnteredBeforeMovement, BufferExhausted;
         public long DurationMs, MotionStartMs, MotionEndMs, MotionPixels, LiveResizePaint, ButtonUpMs; public string InputError, CaptureError;
@@ -703,11 +739,14 @@ public static class QuickPasteProbe {
         }
         public void Capture(IntPtr window, Stopwatch clock, FastResizeFrame frame) {
             frame.StartMs=clock.ElapsedMilliseconds;
+            if(frame.TraceBefore!=null) {frame.StartTick=Stopwatch.GetTimestamp();ReadFastResizeTrace(window,frame.TraceBefore);}
             frame.SizeBefore=GetProp(window,"Ditto.Probe.WM_SIZE").ToInt64();
             if(!GetWindowRect(window,out frame.Before)) throw new InvalidOperationException("Cannot read fast capture initial geometry");
             frame.GeometryBeforeMs=clock.ElapsedMilliseconds;
+            if(frame.TraceBefore!=null) frame.BlitStartTick=Stopwatch.GetTimestamp();
             if(!BitBlt(memory,0,0,width,height,screen,bounds.Left,bounds.Top,0x00CC0020))
                 throw new InvalidOperationException("Cannot capture native desktop pixels during fast resize");
+            if(frame.TraceAfter!=null) frame.BlitEndTick=Stopwatch.GetTimestamp();
             frame.BlitEndMs=clock.ElapsedMilliseconds;
             if(!GdiFlush())
                 throw new InvalidOperationException("Cannot capture native desktop pixels during fast resize");
@@ -716,6 +755,7 @@ public static class QuickPasteProbe {
             frame.CopyEndMs=clock.ElapsedMilliseconds;
             if(!GetWindowRect(window,out frame.After)) throw new InvalidOperationException("Cannot read fast capture final geometry");
             frame.SizeAfter=GetProp(window,"Ditto.Probe.WM_SIZE").ToInt64();
+            if(frame.TraceAfter!=null) {ReadFastResizeTrace(window,frame.TraceAfter);frame.EndTick=Stopwatch.GetTimestamp();}
             frame.EndMs=clock.ElapsedMilliseconds;frame.GeometryRace=!SameFastBounds(frame.Before,frame.After)||frame.SizeBefore!=frame.SizeAfter;
         }
         public void Dispose() {
@@ -726,6 +766,10 @@ public static class QuickPasteProbe {
         }
     }
     public static FastResizeResult FastResizeDesktop(IntPtr window, int hitTest, int stepPixels, int stepDelayMs, int radius) {
+        return FastResizeDesktop(window,hitTest,stepPixels,stepDelayMs,radius,false);
+    }
+    public static FastResizeResult FastResizeDesktop(IntPtr window, int hitTest, int stepPixels, int stepDelayMs, int radius, bool observeTrace) {
+        if(observeTrace && IntPtr.Size!=8) throw new InvalidOperationException("Resize product trace requires the x64 probe");
         if((stepPixels!=24 && stepPixels!=48) || stepDelayMs<1 || stepDelayMs>20 || radius<0 || radius>96)
             throw new InvalidOperationException("Invalid fast resize profile");
         SetForegroundWindow(window);Thread.Sleep(80);
@@ -744,6 +788,11 @@ public static class QuickPasteProbe {
         var frames=new FastResizeFrame[result.FrameCapacity];
         for(int i=0;i<frames.Length;i++) frames[i]=new FastResizeFrame {Pixels=new byte[result.Stride*result.Height]};
         result.Baseline=new FastResizeFrame {Pixels=new byte[result.Stride*result.Height]};
+        if(observeTrace) {
+            result.TraceFrequency=Stopwatch.Frequency;
+            result.Baseline.TraceBefore=new FastResizeTrace();result.Baseline.TraceAfter=new FastResizeTrace();
+            foreach(FastResizeFrame frame in frames) {frame.TraceBefore=new FastResizeTrace();frame.TraceAfter=new FastResizeTrace();}
+        }
         var inputSteps=new List<DragInputStep>();var peakHolds=new List<FastResizeHold>();
         // Allocation and stable baseline analysis happen before input timing.
         using(var baselineCapture=new FastDesktopCapture(result.CaptureBounds)) {
@@ -777,6 +826,7 @@ public static class QuickPasteProbe {
             if(!SetCursorPos(start.X,start.Y)) throw new InvalidOperationException("Cannot position fast resize cursor");
             Thread.Sleep(30);if(!GetCursorPos(out result.StartCursor) || result.StartCursor.X!=start.X || result.StartCursor.Y!=start.Y)
                 throw new InvalidOperationException("Fast resize start cursor was clamped");
+            if(observeTrace) result.ClockOriginTick=Stopwatch.GetTimestamp();
             clock.Start();sampler.Start();started=true;
             if(!ready.WaitOne(2000)) throw new InvalidOperationException("Fast desktop sampler did not initialize");
             if(captureError!=null) throw new InvalidOperationException("Fast desktop sampler initialization failed",captureError);
@@ -1892,11 +1942,77 @@ function Get-FastResizeFramePhase($Frame, $Drag) {
     return 'moving'
 }
 
+function Convert-FastResizeTraceSnapshot($Trace) {
+    $result = [ordered]@{}
+    foreach ($field in 'ReadStartTick','ReadEndTick','SequenceBefore','SequenceAfter','Version','Frequency','PublishFailures',
+        'LayoutBegin','LayoutDone','LayoutTick','LayoutWidth','LayoutHeight','NcDone','NcTick','NcWidth','NcHeight',
+        'ClientDone','ClientTick','ClientWidth','ClientHeight','PositionDone','PositionTick','PositionWidth','PositionHeight') {
+        $key = $field.Substring(0,1).ToLowerInvariant()+$field.Substring(1)
+        $result[$key] = [long]$Trace.$field
+    }
+    $result['consistent'] = $Trace.SequenceBefore -eq $Trace.SequenceAfter -and ($Trace.SequenceBefore -band 1) -eq 0
+    return $result
+}
+
 function Convert-FastResizeFrame($Frame, [int]$Index, [string]$Phase='baseline') {
-    return [ordered]@{index=$Index;startMs=$Frame.StartMs;endMs=$Frame.EndMs;sizeBefore=$Frame.SizeBefore;sizeAfter=$Frame.SizeAfter;before=$Frame.Before;after=$Frame.After;
+    $result = [ordered]@{index=$Index;startMs=$Frame.StartMs;endMs=$Frame.EndMs;sizeBefore=$Frame.SizeBefore;sizeAfter=$Frame.SizeAfter;before=$Frame.Before;after=$Frame.After;
         geometryBeforeMs=$Frame.GeometryBeforeMs;blitEndMs=$Frame.BlitEndMs;flushEndMs=$Frame.FlushEndMs;copyEndMs=$Frame.CopyEndMs;motionPhase=$Phase;
         geometryRace=$Frame.GeometryRace;checkedPixels=$Frame.CheckedPixels;edgePixels=$Frame.EdgePixels;exposedPixels=$Frame.ExposedPixels;baselineExpandedPixels=$Frame.BaselineExpandedPixels;
         blackPatch=$Frame.BlackPatch;edgeBlackPatch=$Frame.EdgeBlackPatch;exposedBlackPatch=$Frame.ExposedBlackPatch;baselineExpandedBlackPatch=$Frame.BaselineExpandedBlackPatch;blackBounds=$Frame.BlackBounds}
+    if ($null -ne $Frame.TraceBefore -or $null -ne $Frame.TraceAfter) {
+        $result['productTrace'] = [ordered]@{startTick=[long]$Frame.StartTick;blitStartTick=[long]$Frame.BlitStartTick;blitEndTick=[long]$Frame.BlitEndTick;endTick=[long]$Frame.EndTick;
+            before=$(if ($null -ne $Frame.TraceBefore) { Convert-FastResizeTraceSnapshot $Frame.TraceBefore } else { $null });
+            after=$(if ($null -ne $Frame.TraceAfter) { Convert-FastResizeTraceSnapshot $Frame.TraceAfter } else { $null })}
+    }
+    return $result
+}
+
+function Get-FastResizeTraceErrors($Drag, [object[]]$Frames) {
+    $errors = [Collections.Generic.List[string]]::new()
+    if ($Drag.TraceFrequency -ne [Diagnostics.Stopwatch]::Frequency -or $Drag.TraceFrequency -le 0 -or $Drag.ClockOriginTick -le 0) { $errors.Add('Invalid product trace QPC clock metadata') }
+    $allFrames = @((Convert-FastResizeFrame $Drag.Baseline -1)) + @($Frames)
+    [int]$coherentFrames = 0
+    [long]$previousEnd = 0
+    [long]$previousSequence = -1
+    foreach ($frame in $allFrames) {
+        $trace = $frame.productTrace
+        if ($null -eq $trace -or $null -eq $trace.before -or $null -eq $trace.after) { $errors.Add("Missing product trace snapshots at frame $($frame.index)"); continue }
+        [bool]$integerFields = $true
+        foreach ($field in 'startTick','blitStartTick','blitEndTick','endTick') { if ($trace[$field] -isnot [long]) { $integerFields = $false } }
+        foreach ($snapshot in @($trace.before,$trace.after)) {
+            foreach ($field in 'readStartTick','readEndTick','sequenceBefore','sequenceAfter','version','frequency','publishFailures',
+                'layoutBegin','layoutDone','layoutTick','layoutWidth','layoutHeight','ncDone','ncTick','ncWidth','ncHeight',
+                'clientDone','clientTick','clientWidth','clientHeight','positionDone','positionTick','positionWidth','positionHeight') {
+                if ($snapshot[$field] -isnot [long]) { $integerFields = $false }
+            }
+        }
+        if (!$integerFields) { $errors.Add("Invalid product trace integer fields at frame $($frame.index)"); continue }
+        if ($trace.startTick -le 0 -or $trace.startTick -gt $trace.before.readStartTick -or $trace.before.readStartTick -gt $trace.before.readEndTick -or
+            $trace.before.readEndTick -gt $trace.blitStartTick -or $trace.blitStartTick -gt $trace.blitEndTick -or $trace.blitEndTick -gt $trace.after.readStartTick -or
+            $trace.after.readStartTick -gt $trace.after.readEndTick -or $trace.after.readEndTick -gt $trace.endTick -or
+            ($frame.index -ge 0 -and ($trace.startTick -lt $Drag.ClockOriginTick -or $trace.startTick -lt $previousEnd))) { $errors.Add("Invalid product trace QPC ordering at frame $($frame.index)") }
+        if ($frame.index -ge 0) { $previousEnd = $trace.endTick }
+        foreach ($snapshot in @($trace.before,$trace.after)) {
+            [bool]$expectedConsistent = $snapshot.sequenceBefore -eq $snapshot.sequenceAfter -and ($snapshot.sequenceBefore -band 1) -eq 0
+            if ($snapshot.consistent -isnot [bool] -or $snapshot.consistent -ne $expectedConsistent -or $snapshot.sequenceBefore -lt 0 -or $snapshot.sequenceAfter -lt 0) { $errors.Add("Invalid product trace publication sequence at frame $($frame.index)") }
+            if ($snapshot.sequenceAfter -lt $snapshot.sequenceBefore -or $snapshot.sequenceBefore -lt $previousSequence) { $errors.Add("Product trace publication sequence moved backwards at frame $($frame.index)") }
+            $previousSequence = $snapshot.sequenceAfter
+            if ($snapshot.version -ne 1 -or $snapshot.frequency -ne $Drag.TraceFrequency) { $errors.Add("Invalid product trace version or frequency at frame $($frame.index)") }
+            if ($snapshot.publishFailures -ne 0) { $errors.Add("Product trace publication failed at frame $($frame.index)") }
+            if ($expectedConsistent) {
+                if ($snapshot.layoutBegin -lt 0 -or $snapshot.layoutDone -lt 0 -or $snapshot.layoutDone -gt $snapshot.layoutBegin) { $errors.Add("Invalid product trace layout sequence at frame $($frame.index)") }
+                foreach ($event in 'layout','nc','client','position') {
+                    if ($snapshot[($event+'Done')] -le 0 -or $snapshot[($event+'Tick')] -le 0 -or $snapshot[($event+'Tick')] -gt $snapshot.readEndTick -or
+                        $snapshot[($event+'Width')] -le 0 -or $snapshot[($event+'Height')] -le 0) { $errors.Add("Invalid product trace $event completion at frame $($frame.index)") }
+                }
+            }
+        }
+        if ($frame.index -ge 0 -and $trace.before.consistent -and $trace.after.consistent -and
+            $trace.before.sequenceAfter -eq $trace.after.sequenceBefore -and
+            $trace.before.layoutBegin -eq $trace.before.layoutDone -and $trace.after.layoutBegin -eq $trace.after.layoutDone) { $coherentFrames++ }
+    }
+    if ($coherentFrames -lt 2) { $errors.Add('Too few coherent unchanged product trace samples') }
+    return $errors.ToArray()
 }
 
 function Get-FastResizeMedian([double[]]$Values) {
@@ -1915,27 +2031,36 @@ function Get-ResizeDiagnosticState([IntPtr]$Window) {
         noCopyApplyCount=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeDiagnosticNoCopyApply').ToInt64();
         flushApplyCount=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeDiagnosticFlushApply').ToInt64();
         postPosApplyCount=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeDiagnosticPostPosApply').ToInt64();
+        compositedApplyCount=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeDiagnosticCompositedApply').ToInt64();
+        compositedProperty=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeDiagnosticComposited').ToInt64();
+        compositedStyle=([QuickPasteProbe]::GetWindowStyle($Window,-20) -band 0x02000000) -ne 0;
+        tracePublishFailures=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeTracePublishFailures').ToInt64();
         baseNcProperty=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeBaseNcResult').ToInt64();
         effectiveNcProperty=[QuickPasteProbe]::GetProp($Window,'Ditto.Probe.ResizeEffectiveNcResult').ToInt64()
     }
 }
 
-function Get-ResizeDiagnosticErrors($Before, $After, [ValidateRange(0,5)][int]$Mode) {
+function Get-ResizeDiagnosticErrors($Before, $After, [ValidateRange(0,6)][int]$Mode) {
     $errors = [Collections.Generic.List[string]]::new()
     if ($Before.modeProperty -ne $Mode+1 -or $After.modeProperty -ne $Mode+1) { $errors.Add('Resize diagnostic mode property did not match the requested mode') }
     if ($Mode -eq 0) {
         if ($Before.applyCount -ne 0 -or $After.applyCount -ne 0) { $errors.Add('Baseline diagnostic mode unexpectedly applied an override') }
     } elseif ($After.applyCount -le $Before.applyCount) { $errors.Add('Requested resize diagnostic path was not applied during this case') }
-    $activeBranches = switch ($Mode) { 1 { @('noCopyApplyCount') } 2 { @('ncApplyCount') } 3 { @('ncApplyCount','noCopyApplyCount') } 4 { @('flushApplyCount') } 5 { @('postPosApplyCount') } default { @() } }
+    $activeBranches = switch ($Mode) { 1 { @('noCopyApplyCount') } 2 { @('ncApplyCount') } 3 { @('ncApplyCount','noCopyApplyCount') } 4 { @('flushApplyCount') } 5 { @('postPosApplyCount') } 6 { @('compositedApplyCount') } default { @() } }
     [long]$branchBefore = 0
     [long]$branchAfter = 0
-    foreach ($branch in 'ncApplyCount','noCopyApplyCount','flushApplyCount','postPosApplyCount') {
+    foreach ($branch in 'ncApplyCount','noCopyApplyCount','flushApplyCount','postPosApplyCount','compositedApplyCount') {
         [long]$delta = $After[$branch]-$Before[$branch]
         $branchBefore += $Before[$branch]
         $branchAfter += $After[$branch]
         if (($branch -in $activeBranches -and $delta -le 0) -or ($branch -notin $activeBranches -and $delta -ne 0)) { $errors.Add("Resize diagnostic branch delta mismatch: $branch") }
     }
-    if ($Before.applyCount -ne $branchBefore -or $After.applyCount -ne $branchAfter) { $errors.Add('Resize diagnostic total count does not equal the four branch counts') }
+    if ($Before.applyCount -ne $branchBefore -or $After.applyCount -ne $branchAfter) { $errors.Add('Resize diagnostic total count does not equal the five branch counts') }
+    foreach ($state in @($Before,$After)) {
+        if ($state.tracePublishFailures -ne 0) { $errors.Add('Resize product trace publication failure was recorded') }
+        if ($state.compositedStyle -isnot [bool] -or $state.compositedStyle -ne ($Mode -eq 6) -or
+            $state.compositedProperty -ne $(if ($Mode -eq 6) { 1 } else { 0 })) { $errors.Add('Resize diagnostic composited style or property mismatch') }
+    }
     if ($After.baseNcProperty -lt 1 -or $After.effectiveNcProperty -lt 1) {
         $errors.Add('Missing resize diagnostic nonclient result properties')
     } else {
@@ -1951,7 +2076,7 @@ function Get-ResizeDiagnosticErrors($Before, $After, [ValidateRange(0,5)][int]$M
 function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$LogicalRadius,
     [string]$OutputDirectory = '', [ValidateNotNullOrEmpty()][ValidateSet('left','right','top','bottom')][string[]]$Edges = @('left','right','top','bottom'),
     [ValidateNotNullOrEmpty()][ValidateSet(24,48)][int[]]$StepPixels = @(24,48), [Nullable[int]]$DiagnosticMode = $null) {
-    if ($null -ne $DiagnosticMode -and $DiagnosticMode -notin 0..5) { throw 'Invalid resize diagnostic mode' }
+    if ($null -ne $DiagnosticMode -and $DiagnosticMode -notin 0..6) { throw 'Invalid resize diagnostic mode' }
     $folder = if ($OutputDirectory) { $OutputDirectory } else { Join-Path $PWD 'checks/fast-resize' }
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
     if ($null -eq $script:fastResizeCases) { $script:fastResizeCases = [Collections.Generic.List[object]]::new() }
@@ -1972,7 +2097,9 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                 if (![QuickPasteProbe]::MoveWindow($Window,$bounds.Left,$bounds.Top,($bounds.Right-$bounds.Left),($bounds.Bottom-$bounds.Top),$true)) { throw 'Cannot position fast resize fixture' }
                 Start-Sleep -Milliseconds 120
                 if ($null -ne $DiagnosticMode) { $diagnosticBefore = Get-ResizeDiagnosticState $Window }
-                $drag = [QuickPasteProbe]::FastResizeDesktop($Window,$target[0],$profile[0],$profile[1],$radius)
+                $drag = if ($null -ne $DiagnosticMode) {
+                    [QuickPasteProbe]::FastResizeDesktop($Window,$target[0],$profile[0],$profile[1],$radius,$true)
+                } else { [QuickPasteProbe]::FastResizeDesktop($Window,$target[0],$profile[0],$profile[1],$radius) }
                 if ($null -ne $DiagnosticMode) { $diagnosticAfter = Get-ResizeDiagnosticState $Window }
                 $archiveName = "$name.frames.bgr.gz"
                 $archivePath = Join-Path $folder $archiveName
@@ -2000,6 +2127,7 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                 $errors = [Collections.Generic.List[string]]::new()
                 if ($null -ne $DiagnosticMode) {
                     foreach ($failure in @(Get-ResizeDiagnosticErrors $diagnosticBefore $diagnosticAfter ([int]$DiagnosticMode))) { $errors.Add($failure) }
+                    foreach ($failure in @(Get-FastResizeTraceErrors $drag $frames)) { $errors.Add($failure) }
                 }
                 if ($drag.InputError) { $errors.Add($drag.InputError) }
                 if ($drag.CaptureError) { $errors.Add($drag.CaptureError) }
@@ -2076,6 +2204,8 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                     passed=($errors.Count -eq 0);errors=$errors.ToArray();
                     coverage='Real fast single-edge desktop resize on two bright default-theme configurations, with all 192 fast steps retained and six 120ms held-button peak observations included in average speed. Moving, peak-hold, overlapping and post-release frames are identified separately. Native unmasked fixed-ROI samples retain all pixels, including the 240ms observation after button release; no repaint is forced for capture. Bounds changes or WM_SIZE count changes mark geometry races, whose automatic gates cover only the baseline rounded interior. Stable-geometry samples cover the before/after rounded intersection; baseline-expanded coverage includes peak holds and does not claim the first exposure instant. Immediate previous-frame exposure remains diagnostic. Racing expansion bands, one-pixel lines, nonblack artifacts and intervals between samples remain outside the claim. Physical high DPI and cross-monitor movement are not tested.'}
                 if ($null -ne $DiagnosticMode) {
+                    $result['productTrace'] = [ordered]@{schemaVersion=1;clock='QPC';frequency=[long]$drag.TraceFrequency;clockOriginTick=[long]$drag.ClockOriginTick;
+                        meaning='Read-only product layout/nonclient/client/position completion counters and QPC timestamps. Completion does not establish DWM presentation; interrupted or changed publications are retained without retry.'}
                     $result['resizeDiagnostic'] = [ordered]@{mode=[int]$DiagnosticMode;before=$diagnosticBefore;after=$diagnosticAfter;
                         applyDelta=($diagnosticAfter.applyCount-$diagnosticBefore.applyCount);baseNcResult=($diagnosticAfter.baseNcProperty-1);effectiveNcResult=($diagnosticAfter.effectiveNcProperty-1)}
                 }
@@ -2804,7 +2934,7 @@ function Invoke-ProbeCommand([string]$Exe, [string]$Argument, [string]$Directory
 }
 
 function Test-QuickPaste([string]$Name, [int]$Radius, [string[]]$Options, [bool]$PreviewOnly = $false, [hashtable]$PreviewSpec = $null, [hashtable]$ResizeDiagnostic = $null) {
-    if ($null -ne $ResizeDiagnostic -and ($ResizeDiagnostic.mode -isnot [int] -or $ResizeDiagnostic.mode -notin 0..5 -or !$ResizeDiagnostic.outputDirectory)) { throw 'Invalid isolated resize diagnostic options' }
+    if ($null -ne $ResizeDiagnostic -and ($ResizeDiagnostic.mode -isnot [int] -or $ResizeDiagnostic.mode -notin 0..6 -or !$ResizeDiagnostic.outputDirectory)) { throw 'Invalid isolated resize diagnostic options' }
     $dir = Join-Path $env:RUNNER_TEMP ("ditto-" + [guid]::NewGuid())
     Copy-Item -LiteralPath 'dist/Ditto' -Destination $dir -Recurse
     $settings = Join-Path $dir 'Ditto.Settings'

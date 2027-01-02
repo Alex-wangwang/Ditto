@@ -412,12 +412,102 @@ BOOL CQPasteWnd::Create(CRect rect, CWnd* pParentWnd)
 	wchar_t diagnostic[2]{};
 	if (m_resizeProbeEnabled &&
 		::GetEnvironmentVariableW(L"DITTO_QUICK_PASTE_RESIZE_DIAGNOSTIC", diagnostic, 2) == 1 &&
-		diagnostic[0] >= L'0' && diagnostic[0] <= L'5')
+		diagnostic[0] >= L'0' && diagnostic[0] <= L'6')
 		m_resizeDiagnosticMode = diagnostic[0] - L'0';
+	m_resizeTraceSequence = 0;
+	m_resizeTracePublishFailures = 0;
+	m_resizeTraceLayoutBegin = 0;
+	m_resizeTraceLayout = m_resizeTraceNc = m_resizeTraceClient = m_resizeTracePosition = {};
+	m_resizeTraceFrequency = 0;
+	if (m_resizeDiagnosticMode >= 0)
+	{
+		LARGE_INTEGER frequency{};
+		if (::QueryPerformanceFrequency(&frequency))
+			m_resizeTraceFrequency = frequency.QuadPart;
+	}
 	const BOOL created = CWndEx::Create(rect, pParentWnd, false);
 	if (created && m_resizeDiagnosticMode >= 0)
+	{
 		::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticMode", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(m_resizeDiagnosticMode + 1)));
+		::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticComposited", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>((GetExStyle() & WS_EX_COMPOSITED) != 0)));
+		PublishResizeTrace();
+	}
 	return created;
+}
+
+BOOL CQPasteWnd::PreCreateWindow(CREATESTRUCT& cs)
+{
+	if (!CWndEx::PreCreateWindow(cs))
+		return FALSE;
+	if (m_resizeDiagnosticMode == 6)
+		cs.dwExStyle |= WS_EX_COMPOSITED;
+	return TRUE;
+}
+
+void CQPasteWnd::CompleteResizeTrace(ResizeTraceSurface& surface, UINT_PTR layout)
+{
+	LARGE_INTEGER tick{};
+	RECT bounds{};
+	::QueryPerformanceCounter(&tick);
+	::GetWindowRect(m_hWnd, &bounds);
+	surface.done = layout != 0 ? layout : surface.done + 1;
+	surface.tick = tick.QuadPart;
+	surface.width = bounds.right - bounds.left;
+	surface.height = bounds.bottom - bounds.top;
+	PublishResizeTrace();
+}
+
+void CQPasteWnd::RecordResizeTracePublishFailure()
+{
+	++m_resizeTracePublishFailures;
+	// Preserve the failure even if publishing the initial odd sequence failed.
+	// If the property API itself remains unavailable this best effort can fail
+	// too; readers must not regard the snapshot as a complete event log.
+	::SetPropW(m_hWnd, L"Ditto.Probe.ResizeTracePublishFailures", reinterpret_cast<HANDLE>(m_resizeTracePublishFailures));
+}
+
+void CQPasteWnd::PublishResizeTrace()
+{
+	// This diagnostic describes completed GDI/message work, not DWM presentation.
+	// The UI thread publishes a fixed snapshot without sending messages or
+	// allocating containers. Readers retain a race when the sequence is odd
+	// or differs across their two reads; they do not retry into a later frame.
+	struct TraceValue { const wchar_t* name; UINT_PTR value; };
+	const TraceValue values[] = {
+		{ L"Ditto.Probe.ResizeTraceVersion", 1 },
+		{ L"Ditto.Probe.ResizeTraceFrequency", static_cast<UINT_PTR>(m_resizeTraceFrequency) },
+		{ L"Ditto.Probe.ResizeTracePublishFailures", m_resizeTracePublishFailures },
+		{ L"Ditto.Probe.ResizeTraceLayoutBegin", m_resizeTraceLayoutBegin },
+		{ L"Ditto.Probe.ResizeTraceLayoutDone", m_resizeTraceLayout.done },
+		{ L"Ditto.Probe.ResizeTraceLayoutTick", static_cast<UINT_PTR>(m_resizeTraceLayout.tick) },
+		{ L"Ditto.Probe.ResizeTraceLayoutWidth", static_cast<UINT_PTR>(m_resizeTraceLayout.width) },
+		{ L"Ditto.Probe.ResizeTraceLayoutHeight", static_cast<UINT_PTR>(m_resizeTraceLayout.height) },
+		{ L"Ditto.Probe.ResizeTraceNcDone", m_resizeTraceNc.done },
+		{ L"Ditto.Probe.ResizeTraceNcTick", static_cast<UINT_PTR>(m_resizeTraceNc.tick) },
+		{ L"Ditto.Probe.ResizeTraceNcWidth", static_cast<UINT_PTR>(m_resizeTraceNc.width) },
+		{ L"Ditto.Probe.ResizeTraceNcHeight", static_cast<UINT_PTR>(m_resizeTraceNc.height) },
+		{ L"Ditto.Probe.ResizeTraceClientDone", m_resizeTraceClient.done },
+		{ L"Ditto.Probe.ResizeTraceClientTick", static_cast<UINT_PTR>(m_resizeTraceClient.tick) },
+		{ L"Ditto.Probe.ResizeTraceClientWidth", static_cast<UINT_PTR>(m_resizeTraceClient.width) },
+		{ L"Ditto.Probe.ResizeTraceClientHeight", static_cast<UINT_PTR>(m_resizeTraceClient.height) },
+		{ L"Ditto.Probe.ResizeTracePositionDone", m_resizeTracePosition.done },
+		{ L"Ditto.Probe.ResizeTracePositionTick", static_cast<UINT_PTR>(m_resizeTracePosition.tick) },
+		{ L"Ditto.Probe.ResizeTracePositionWidth", static_cast<UINT_PTR>(m_resizeTracePosition.width) },
+		{ L"Ditto.Probe.ResizeTracePositionHeight", static_cast<UINT_PTR>(m_resizeTracePosition.height) }
+	};
+	m_resizeTraceSequence += 2;
+	const UINT_PTR completed = m_resizeTraceSequence;
+	if (!::SetPropW(m_hWnd, L"Ditto.Probe.ResizeTraceSequence", reinterpret_cast<HANDLE>(completed - 1)))
+	{
+		RecordResizeTracePublishFailure();
+		return;
+	}
+	bool published = true;
+	for (const TraceValue& value : values)
+		if (!::SetPropW(m_hWnd, value.name, reinterpret_cast<HANDLE>(value.value)))
+			published = false;
+	if (!published || !::SetPropW(m_hWnd, L"Ditto.Probe.ResizeTraceSequence", reinterpret_cast<HANDLE>(completed)))
+		RecordResizeTracePublishFailure();
 }
 
 // Only the isolated CI process opts into these integer counters. No clip data
@@ -442,7 +532,14 @@ LRESULT CQPasteWnd::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
 			static const wchar_t* diagnosticNames[] = { L"Ditto.Probe.ResizeDiagnosticMode", L"Ditto.Probe.ResizeDiagnosticApply",
 				L"Ditto.Probe.ResizeBaseNcResult", L"Ditto.Probe.ResizeEffectiveNcResult",
 				L"Ditto.Probe.ResizeDiagnosticNcApply", L"Ditto.Probe.ResizeDiagnosticNoCopyApply",
-				L"Ditto.Probe.ResizeDiagnosticFlushApply", L"Ditto.Probe.ResizeDiagnosticPostPosApply" };
+				L"Ditto.Probe.ResizeDiagnosticFlushApply", L"Ditto.Probe.ResizeDiagnosticPostPosApply",
+				L"Ditto.Probe.ResizeDiagnosticComposited", L"Ditto.Probe.ResizeDiagnosticCompositedApply",
+				L"Ditto.Probe.ResizeTraceVersion", L"Ditto.Probe.ResizeTraceFrequency", L"Ditto.Probe.ResizeTraceSequence", L"Ditto.Probe.ResizeTracePublishFailures",
+				L"Ditto.Probe.ResizeTraceLayoutBegin", L"Ditto.Probe.ResizeTraceLayoutDone", L"Ditto.Probe.ResizeTraceLayoutTick",
+				L"Ditto.Probe.ResizeTraceLayoutWidth", L"Ditto.Probe.ResizeTraceLayoutHeight",
+				L"Ditto.Probe.ResizeTraceNcDone", L"Ditto.Probe.ResizeTraceNcTick", L"Ditto.Probe.ResizeTraceNcWidth", L"Ditto.Probe.ResizeTraceNcHeight",
+				L"Ditto.Probe.ResizeTraceClientDone", L"Ditto.Probe.ResizeTraceClientTick", L"Ditto.Probe.ResizeTraceClientWidth", L"Ditto.Probe.ResizeTraceClientHeight",
+				L"Ditto.Probe.ResizeTracePositionDone", L"Ditto.Probe.ResizeTracePositionTick", L"Ditto.Probe.ResizeTracePositionWidth", L"Ditto.Probe.ResizeTracePositionHeight" };
 			for (const wchar_t* name : diagnosticNames)
 				::RemovePropW(m_hWnd, name);
 		}
@@ -453,6 +550,15 @@ LRESULT CQPasteWnd::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
 		message == WM_WINDOWPOSCHANGED && lParam != 0 &&
 		(reinterpret_cast<WINDOWPOS*>(lParam)->flags & SWP_NOSIZE) == 0;
 	LRESULT result = CWndEx::WindowProc(message, wParam, lParam);
+	if (m_resizeDiagnosticMode >= 0)
+	{
+		if (message == WM_NCPAINT)
+			CompleteResizeTrace(m_resizeTraceNc);
+		else if (message == WM_PAINT)
+			CompleteResizeTrace(m_resizeTraceClient);
+		else if (message == WM_WINDOWPOSCHANGED)
+			CompleteResizeTrace(m_resizeTracePosition);
+	}
 	if (m_resizeDiagnosticMode >= 0 && m_interactiveSizing)
 	{
 		if (message == WM_NCCALCSIZE && wParam != FALSE)
@@ -884,6 +990,11 @@ void CQPasteWnd::MoveControls()
 	if (m_movingControls)
 		return;
 	m_movingControls = true;
+	if (m_resizeDiagnosticMode >= 0)
+	{
+		++m_resizeTraceLayoutBegin;
+		PublishResizeTrace();
+	}
 	UpdateWindowCorners();
 
 	struct ControlLayout { CWnd* control; CRect bounds; };
@@ -1055,12 +1166,19 @@ void CQPasteWnd::MoveControls()
 		// a separate erase pass or exposing a partially positioned child tree.
 		if (RedrawWindow(NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN) && m_resizeProbeEnabled)
 			::SetPropW(m_hWnd, L"Ditto.Probe.LiveResizePaint", reinterpret_cast<HANDLE>(++m_liveResizePaintCount));
+		if (m_resizeDiagnosticMode == 6 && (GetExStyle() & WS_EX_COMPOSITED) != 0)
+		{
+			::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticCompositedApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticPolicyCounts[4]));
+			::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticApplyCount));
+		}
 		if (m_resizeDiagnosticMode == 4 && ::GdiFlush())
 		{
 			::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticFlushApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticPolicyCounts[2]));
 			::SetPropW(m_hWnd, L"Ditto.Probe.ResizeDiagnosticApply", reinterpret_cast<HANDLE>(++m_resizeDiagnosticApplyCount));
 		}
 	}
+	if (m_resizeDiagnosticMode >= 0)
+		CompleteResizeTrace(m_resizeTraceLayout, m_resizeTraceLayoutBegin);
 	m_movingControls = false;
 }
 

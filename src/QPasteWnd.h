@@ -114,6 +114,7 @@ public:
 public:
     virtual BOOL Create(CRect rect, CWnd *pParentWnd);
     virtual BOOL PreTranslateMessage(MSG *pMsg);
+	virtual BOOL PreCreateWindow(CREATESTRUCT& cs);
 	virtual LRESULT WindowProc(UINT message, WPARAM wParam, LPARAM lParam);
 
 	bool CheckActions(MSG * pMsg);
@@ -358,9 +359,24 @@ private:
 	bool m_resizeProbeEnabled = false;
 	int m_resizeDiagnosticMode = -1;
 	UINT_PTR m_resizeDiagnosticApplyCount = 0;
-	UINT_PTR m_resizeDiagnosticPolicyCounts[4]{};
+	UINT_PTR m_resizeDiagnosticPolicyCounts[5]{};
 	UINT_PTR m_resizeProbeCounts[6]{};
 	UINT_PTR m_liveResizePaintCount = 0;
+	struct ResizeTraceSurface
+	{
+		UINT_PTR done = 0;
+		LONGLONG tick = 0;
+		int width = 0;
+		int height = 0;
+	};
+	UINT_PTR m_resizeTraceSequence = 0;
+	UINT_PTR m_resizeTracePublishFailures = 0;
+	LONGLONG m_resizeTraceFrequency = 0;
+	UINT_PTR m_resizeTraceLayoutBegin = 0;
+	ResizeTraceSurface m_resizeTraceLayout, m_resizeTraceNc, m_resizeTraceClient, m_resizeTracePosition;
+	void CompleteResizeTrace(ResizeTraceSurface& surface, UINT_PTR layout = 0);
+	void PublishResizeTrace();
+	void RecordResizeTracePublishFailure();
 	void PaintBackground(CDC& dc);
 	CBitmap m_backgroundBitmap;
 	CSize m_backgroundSize{ 0, 0 };
