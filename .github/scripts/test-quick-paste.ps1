@@ -2128,16 +2128,18 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
             $name = "fast-$Configuration-$($target[1])-$($profile[0])"
             if ($CornerBackdrop) { $name = "corner-$(if ($SlowProfile) {'slow'} else {'fast'})-$Configuration-$($target[1])" }
             [int]$expectedSteps = if ($SlowProfile) { 48 } else { 192 }
-            [ordered]@{stage='started';name=$name;completedCases=$script:fastResizeCases.Count} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder 'progress.json') -Encoding utf8
             $drag = $null
             $backdrop = $null
             $backdropCase = $null
             $cornerErrors = [Collections.Generic.List[string]]::new()
             [bool]$cornerCleanupSafe = !$CornerBackdrop
+            [bool]$cornerHelperEntered = $false
             try {
+                [ordered]@{stage='started';name=$name;completedCases=$script:fastResizeCases.Count} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder 'progress.json') -Encoding utf8
                 if (![QuickPasteProbe]::MoveWindow($Window,$bounds.Left,$bounds.Top,($bounds.Right-$bounds.Left),($bounds.Bottom-$bounds.Top),$true)) { throw 'Cannot position fast resize fixture' }
                 Start-Sleep -Milliseconds 120
                 if ($CornerBackdrop) {
+                    $cornerHelperEntered = $true
                     $backdropCase = New-CornerBackdropCase $Window $folder $name ([int]$target[0])
                     $backdrop = $backdropCase.session
                 }
@@ -2267,14 +2269,29 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                         meaning='Timing-only capture of a separate native single-window control; no Ditto product trace is read.'}
                     $result.coverage = 'Independent native single-window control using the unchanged 192-step real mouse trajectory, six peak holds, speed, pixel and sampling gates. All raw frames and QPC capture intervals are retained. The control has no Ditto child windows, custom nonclient surfaces, database or clipboard behavior; observations cannot alone identify the desktop compositor or screen capture as the cause.'
                 }
+                if (!$result.passed) { $failures.Add("$($name): $($errors -join '; ')") }
                 $result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $folder "$name.json") -Encoding utf8
                 $script:fastResizeCases.Add([ordered]@{name=$name;file="$name.json";passed=$result.passed})
-                if (!$result.passed) { $failures.Add("$($name): $($errors -join '; ')") }
                 Write-Host "Fast desktop resize $name : $($frames.Count) frames, $([math]::Round($averageSpeed))px/s, $blackFrames black-patch frames, $raceFrames geometry races"
             } catch {
-                $failures.Add("$($name): $($_.Exception.Message)")
-                $script:fastResizeCases.Add([ordered]@{name=$name;file="$name.json";passed=$false;failure=$_.Exception.ToString()})
-                [ordered]@{schemaVersion=2;name=$name;configuration=$Configuration;passed=$false;errors=@($_.Exception.ToString())} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $folder "$name.json") -Encoding utf8
+                $caseFailure = $_.Exception
+                if ($CornerBackdrop -and $null -eq $backdrop) {
+                    try { $backdrop = Get-CornerBackdropFailureSession $caseFailure }
+                    catch { $cornerErrors.Add("startup-session: $($_.Exception.ToString())") }
+                    if ($null -eq $backdrop) {
+                        if (!$cornerHelperEntered) { $cornerCleanupSafe = $true }
+                        else {
+                            try {
+                                $startAttempted = Get-CornerBackdropFailureStartAttempted $caseFailure
+                                $cornerCleanupSafe = $startAttempted -is [bool] -and !$startAttempted
+                            } catch { $cornerErrors.Add("startup-state: $($_.Exception.ToString())") }
+                        }
+                    }
+                }
+                $failures.Add("$($name): $($caseFailure.ToString())")
+                $script:fastResizeCases.Add([ordered]@{name=$name;file="$name.json";passed=$false;failure=$caseFailure.ToString()})
+                try { [ordered]@{schemaVersion=2;name=$name;configuration=$Configuration;passed=$false;errors=@($caseFailure.ToString())} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $folder "$name.json") -Encoding utf8 }
+                catch { $failures.Add("$($name) save-case-failure: $($_.Exception.ToString())") }
             } finally {
                 if ($CornerBackdrop) {
                     try {
@@ -2287,9 +2304,12 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                                 $finalEvidence = $backdrop.SnapshotEvidence()
                                 $cornerCleanupSafe = $finalEvidence.ThreadExited -and $finalEvidence.ThreadJoined -and
                                     ($finalEvidence.CreatedHandle -eq 0 -or $finalEvidence.WindowDestroyed) -and
-                                    (!$finalEvidence.ClassRegistered -or $finalEvidence.ClassUnregistered)
+                                    (!$finalEvidence.ClassRegistered -or $finalEvidence.ClassUnregistered) -and
+                                    $finalEvidence.Handle -eq 0 -and $finalEvidence.Brush -eq 0 -and
+                                    $finalEvidence.Disposed -and $finalEvidence.EventsDisposed -and
+                                    $finalEvidence.RejectedErrors -eq 0
                                 foreach ($field in 'Errors','CleanupErrors') { foreach ($failure in @($finalEvidence.$field)) { $cornerErrors.Add("$($field): $failure") } }
-                                if (!$finalEvidence.Disposed -or !$finalEvidence.EventsDisposed -or !$finalEvidence.BrushDeleted -or $finalEvidence.RejectedErrors -ne 0) { $cornerErrors.Add('Corner backdrop resources or error evidence were not fully released') }
+                                if (!$finalEvidence.Disposed -or !$finalEvidence.EventsDisposed -or $finalEvidence.Handle -ne 0 -or $finalEvidence.Brush -ne 0 -or $finalEvidence.RejectedErrors -ne 0) { $cornerErrors.Add('Corner backdrop resources or error evidence were not fully released') }
                                 $finalEvidence | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $folder "$name.backdrop-evidence.json") -Encoding utf8
                             } catch { $cornerErrors.Add("final-evidence: $($_.Exception.ToString())") }
                         }
@@ -2312,10 +2332,16 @@ function Test-FastDesktopResize([IntPtr]$Window, [string]$Configuration, [int]$L
                 }
                 $drag=$null
                 [GC]::Collect()
-                [ordered]@{schemaVersion=2;cases=$script:fastResizeCases.ToArray();passed=(@($script:fastResizeCases | Where-Object {!$_.passed}).Count -eq 0);errors=@($script:fastResizeCases | Where-Object {!$_.passed} | ForEach-Object {$_.name})} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $folder 'summary.json') -Encoding utf8
-                [ordered]@{stage='completed';name=$name;completedCases=$script:fastResizeCases.Count} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder 'progress.json') -Encoding utf8
+                try { [ordered]@{stage='completed';name=$name;completedCases=$script:fastResizeCases.Count} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder 'progress.json') -Encoding utf8 }
+                catch { $failures.Add("$($name) save-progress: $($_.Exception.ToString())") }
+                try {
+                    $fastSummary = [ordered]@{schemaVersion=2;cases=$script:fastResizeCases.ToArray();passed=($failures.Count -eq 0 -and @($script:fastResizeCases | Where-Object {!$_.passed}).Count -eq 0);errors=@($script:fastResizeCases | Where-Object {!$_.passed} | ForEach-Object {$_.name})}
+                    if ($CornerBackdrop) { $fastSummary['failures'] = $failures.ToArray() }
+                    $fastSummary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $folder 'summary.json') -Encoding utf8
+                }
+                catch { $failures.Add("$($name) save-summary: $($_.Exception.ToString())") }
             }
-            if ($CornerBackdrop -and !$cornerCleanupSafe) { throw 'Corner backdrop exit was not verified' }
+            if ($CornerBackdrop -and !$cornerCleanupSafe) { throw "Corner backdrop exit was not verified: $($failures -join '; ')" }
         }
     }
     if ($failures.Count) { throw "Fast desktop resize failures: $($failures -join '; ')" }
@@ -3100,13 +3126,19 @@ with sqlite3.connect(sys.argv[1]) as db:
             $diagnosticProcess.popup = $wnd.ToInt64()
             $diagnosticProcess.list = $list.ToInt64()
             $diagnosticProcess.initialProperties = Get-ResizeDiagnosticState $wnd
+            $resizeFailures = [Collections.Generic.List[Exception]]::new()
             try {
                 if ($ResizeDiagnostic.cornerChecks) {
                     Test-FastDesktopResize $wnd $Name $Radius -OutputDirectory $ResizeDiagnostic.outputDirectory -Edges @('left','right','top','bottom') -StepPixels @(24) -DiagnosticMode $ResizeDiagnostic.mode -CornerBackdrop -SlowProfile:([bool]$ResizeDiagnostic.slowProfile)
                 } else {
                     Test-FastDesktopResize $wnd $Name $Radius -OutputDirectory $ResizeDiagnostic.outputDirectory -Edges @('bottom','left') -StepPixels @(24) -DiagnosticMode $ResizeDiagnostic.mode
                 }
-            } finally { $diagnosticProcess.finalProperties = Get-ResizeDiagnosticState $wnd }
+            } catch { $resizeFailures.Add($_.Exception) }
+            finally {
+                try { $diagnosticProcess.finalProperties = Get-ResizeDiagnosticState $wnd }
+                catch { $resizeFailures.Add($_.Exception) }
+            }
+            if ($resizeFailures.Count) { throw [AggregateException]::new('Resize diagnostic or final state failed', $resizeFailures.ToArray()) }
             return 0
         }
         if ($PreviewOnly) {

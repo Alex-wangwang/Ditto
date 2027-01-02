@@ -25,6 +25,30 @@ public static class DittoResizeCornerBackdrop
         public bool OutsideTarget, HitBackdrop, ExactColor;
         internal PixelEvidence Copy() { return (PixelEvidence)MemberwiseClone(); }
     }
+    public sealed class ZOrderWindowEvidence
+    {
+        public long Handle, Next;
+        public int ProcessId, ThreadId;
+        public string ClassName;
+        public BoundsInfo Bounds;
+        public bool Exists, Visible, TopLevel, Topmost, GeometryRead, Known;
+        public string[] Errors;
+        internal ZOrderWindowEvidence Copy()
+        {
+            ZOrderWindowEvidence value = (ZOrderWindowEvidence)MemberwiseClone();
+            value.Bounds = Bounds == null ? null : Bounds.Copy(); value.Errors = (string[])Errors.Clone(); return value;
+        }
+    }
+    public sealed class ZOrderEntryEvidence
+    {
+        public ZOrderWindowEvidence Before, After;
+        public bool Stable, IsBackdrop, ExpectedIdentityMatches, BlocksCapture;
+        internal ZOrderEntryEvidence Copy()
+        {
+            ZOrderEntryEvidence value = (ZOrderEntryEvidence)MemberwiseClone();
+            value.Before = Before == null ? null : Before.Copy(); value.After = After == null ? null : After.Copy(); return value;
+        }
+    }
     public sealed class PlacementEvidence
     {
         public long Tick, Target, Backdrop, NextWindowAfterTarget;
@@ -32,6 +56,10 @@ public static class DittoResizeCornerBackdrop
         public BoundsInfo TargetBounds, ActualBounds;
         public bool TargetIdentityMatches, TargetVisible, BackdropIdentityMatches, BoundsMatch, FullClient, NoChildren;
         public bool TargetTopmost, BackdropTopmost, SameTopmostBand, DirectlyBehindTarget, Passed;
+        public int ZOrderLimit;
+        public bool BackdropReached, ZOrderChainStable, CaptureUnobstructed;
+        public ZOrderEntryEvidence[] ZOrderChain;
+        public string[] ZOrderErrors;
         public long Style, ExtendedStyle;
         public PixelEvidence[] Pixels;
         public string[] Errors;
@@ -40,6 +68,9 @@ public static class DittoResizeCornerBackdrop
             PlacementEvidence value = (PlacementEvidence)MemberwiseClone();
             value.TargetBounds = TargetBounds == null ? null : TargetBounds.Copy();
             value.ActualBounds = ActualBounds == null ? null : ActualBounds.Copy();
+            value.ZOrderChain = new ZOrderEntryEvidence[ZOrderChain.Length];
+            for (int i = 0; i < ZOrderChain.Length; ++i) value.ZOrderChain[i] = ZOrderChain[i].Copy();
+            value.ZOrderErrors = (string[])ZOrderErrors.Clone();
             value.Pixels = new PixelEvidence[Pixels.Length];
             for (int i = 0; i < Pixels.Length; ++i) value.Pixels[i] = Pixels[i].Copy();
             value.Errors = (string[])Errors.Clone(); return value;
@@ -81,9 +112,11 @@ public static class DittoResizeCornerBackdrop
         catch (Exception exception)
         {
             result.Record("Startup: " + exception, false);
-            result.Dispose();
-            BackdropEvidence evidence = result.SnapshotEvidence();
-            InvalidOperationException failure = new InvalidOperationException("Backdrop startup failed: " + String.Join(" | ", evidence.Errors) + " | cleanup: " + String.Join(" | ", evidence.CleanupErrors), exception);
+            List<Exception> failures = new List<Exception> { exception }; BackdropEvidence evidence = null;
+            try { result.Dispose(); } catch (Exception cleanup) { failures.Add(cleanup); }
+            try { evidence = result.SnapshotEvidence(); } catch (Exception snapshot) { failures.Add(snapshot); }
+            string detail = evidence == null ? "final evidence unavailable" : String.Join(" | ", evidence.Errors) + " | cleanup: " + String.Join(" | ", evidence.CleanupErrors);
+            InvalidOperationException failure = new InvalidOperationException("Backdrop startup failed: " + detail, failures.Count == 1 ? exception : new AggregateException(failures));
             failure.Data["ResizeCornerBackdropEvidence"] = evidence;
             // An incomplete bounded shutdown must remain retryable and block later cases.
             failure.Data["ResizeCornerBackdropSession"] = result;
@@ -236,9 +269,71 @@ public static class DittoResizeCornerBackdrop
             StringBuilder name = new StringBuilder(256);
             return tid == uiThreadId && pid == processId && GetClassName(hwnd, name, name.Capacity) != 0 && name.ToString() == className;
         }
+        private static ZOrderWindowEvidence ReadZOrderWindow(IntPtr hwnd)
+        {
+            ZOrderWindowEvidence value = new ZOrderWindowEvidence { Handle = hwnd.ToInt64() };
+            List<string> problems = new List<string>();
+            try
+            {
+                value.Exists = IsWindow(hwnd);
+                uint pid; value.ThreadId = (int)GetWindowThreadProcessId(hwnd, out pid); value.ProcessId = (int)pid;
+                StringBuilder name = new StringBuilder(256); int length = GetClassName(hwnd, name, name.Capacity); value.ClassName = name.ToString();
+                value.Visible = IsWindowVisible(hwnd); value.TopLevel = GetAncestor(hwnd, 2) == hwnd;
+                value.Topmost = (GetWindowLongPtr(hwnd, -20).ToInt64() & 8) != 0;
+                RECT rect; value.GeometryRead = GetWindowRect(hwnd, out rect); if (value.GeometryRead) value.Bounds = ToBounds(rect);
+                value.Next = GetWindow(hwnd, 2).ToInt64();
+                value.Known = value.Exists && value.ThreadId != 0 && value.ProcessId != 0 && length > 0 && length < name.Capacity - 1 && value.TopLevel && value.GeometryRead && value.Bounds.Width >= 0 && value.Bounds.Height >= 0;
+                if (!value.Known) problems.Add("Z-order HWND identity or geometry is unknown");
+            }
+            catch (Exception exception) { problems.Add(exception.ToString()); value.Known = false; }
+            value.Errors = problems.ToArray(); return value;
+        }
+        private static bool SameZOrderWindow(ZOrderWindowEvidence first, ZOrderWindowEvidence last)
+        {
+            return first.Known && last.Known && first.Handle == last.Handle && first.Next == last.Next && first.ProcessId == last.ProcessId && first.ThreadId == last.ThreadId && first.ClassName == last.ClassName && first.Visible == last.Visible && first.TopLevel == last.TopLevel && first.Topmost == last.Topmost && first.Bounds.Left == last.Bounds.Left && first.Bounds.Top == last.Bounds.Top && first.Bounds.Width == last.Bounds.Width && first.Bounds.Height == last.Bounds.Height;
+        }
+        private bool BlocksCapture(ZOrderWindowEvidence value)
+        {
+            return value.Visible && value.Bounds != null && value.Bounds.Width > 0 && value.Bounds.Height > 0 && value.Bounds.Left < bounds.Right && value.Bounds.Right > bounds.Left && value.Bounds.Top < bounds.Bottom && value.Bounds.Bottom > bounds.Top;
+        }
+        private void VerifyZOrder(PlacementEvidence value, IntPtr owned)
+        {
+            // GW_HWNDNEXT includes hidden windows. Do not repeatedly reorder them
+            // to force adjacency: prove a bounded, stable, unobstructed chain.
+            const int limit = 64; value.ZOrderLimit = limit;
+            List<ZOrderEntryEvidence> chain = new List<ZOrderEntryEvidence>(); List<string> problems = new List<string>();
+            HashSet<long> visited = new HashSet<long>(); IntPtr current = target;
+            while (chain.Count < limit)
+            {
+                if (current == IntPtr.Zero) { problems.Add("Z-order ended before the backdrop"); break; }
+                if (!visited.Add(current.ToInt64())) { problems.Add("Z-order cycle detected"); break; }
+                ZOrderEntryEvidence entry = new ZOrderEntryEvidence { Before = ReadZOrderWindow(current), IsBackdrop = current == owned }; chain.Add(entry);
+                if (chain.Count == 1) { value.NextWindowAfterTarget = entry.Before.Next; value.DirectlyBehindTarget = entry.Before.Next == owned.ToInt64(); }
+                if (!entry.Before.Known) { problems.Add("Unknown Z-order HWND " + entry.Before.Handle); break; }
+                if (entry.IsBackdrop) { value.BackdropReached = true; break; }
+                current = new IntPtr(entry.Before.Next);
+            }
+            if (!value.BackdropReached && chain.Count == limit) problems.Add("Z-order exceeded " + limit + " HWNDs");
+            bool stable = value.BackdropReached, unobstructed = value.BackdropReached;
+            foreach (ZOrderEntryEvidence entry in chain)
+            {
+                entry.After = ReadZOrderWindow(new IntPtr(entry.Before.Handle)); entry.Stable = SameZOrderWindow(entry.Before, entry.After);
+                entry.ExpectedIdentityMatches = entry.Before.Known;
+                if (entry.Before.Handle == target.ToInt64()) entry.ExpectedIdentityMatches &= entry.Before.ProcessId == targetProcessId && entry.Before.ThreadId == targetThreadId && entry.Before.Visible && entry.Before.Bounds != null && entry.Before.Bounds.Left == value.TargetBounds.Left && entry.Before.Bounds.Top == value.TargetBounds.Top && entry.Before.Bounds.Width == value.TargetBounds.Width && entry.Before.Bounds.Height == value.TargetBounds.Height;
+                if (entry.IsBackdrop) entry.ExpectedIdentityMatches &= entry.Before.ProcessId == processId && entry.Before.ThreadId == uiThreadId && entry.Before.ClassName == className && entry.Before.Visible && entry.Before.Bounds != null && entry.Before.Bounds.Left == bounds.Left && entry.Before.Bounds.Top == bounds.Top && entry.Before.Bounds.Width == bounds.Width && entry.Before.Bounds.Height == bounds.Height;
+                if (entry.Before.Handle != target.ToInt64() && !entry.IsBackdrop) entry.BlocksCapture = BlocksCapture(entry.Before) || BlocksCapture(entry.After);
+                stable &= entry.Stable && entry.ExpectedIdentityMatches && entry.Before.Topmost == value.TargetTopmost; unobstructed &= !entry.BlocksCapture;
+                if (!entry.ExpectedIdentityMatches) problems.Add("Z-order HWND no longer matches the expected identity or bounds: " + entry.Before.Handle);
+                if (!entry.Stable) problems.Add("Z-order HWND changed or became unknown: " + entry.Before.Handle);
+                if (entry.BlocksCapture) problems.Add("Visible intermediate HWND intersects capture: " + entry.Before.Handle);
+                if (entry.Before.Topmost != value.TargetTopmost) problems.Add("Z-order HWND is in a different topmost band: " + entry.Before.Handle);
+            }
+            value.ZOrderChainStable = stable; value.CaptureUnobstructed = stable && unobstructed;
+            value.ZOrderChain = chain.ToArray(); value.ZOrderErrors = problems.ToArray();
+        }
         private PlacementEvidence VerifyPlacement()
         {
-            PlacementEvidence value = new PlacementEvidence { Tick = Stopwatch.GetTimestamp(), Target = target.ToInt64(), Pixels = new PixelEvidence[0], Errors = new string[0] };
+            PlacementEvidence value = new PlacementEvidence { Tick = Stopwatch.GetTimestamp(), Target = target.ToInt64(), Pixels = new PixelEvidence[0], ZOrderChain = new ZOrderEntryEvidence[0], ZOrderErrors = new string[0], Errors = new string[0] };
             List<string> problems = new List<string>(); List<PixelEvidence> pixels = new List<PixelEvidence>(); IntPtr dc = IntPtr.Zero;
             try
             {
@@ -256,7 +351,7 @@ public static class DittoResizeCornerBackdrop
                 value.NoChildren = GetWindow(owned, 5) == IntPtr.Zero;
                 value.Style = GetWindowLongPtr(owned, -16).ToInt64(); value.ExtendedStyle = GetWindowLongPtr(owned, -20).ToInt64();
                 value.TargetTopmost = (GetWindowLongPtr(target, -20).ToInt64() & 8) != 0; value.BackdropTopmost = (value.ExtendedStyle & 8) != 0; value.SameTopmostBand = value.TargetTopmost == value.BackdropTopmost;
-                value.NextWindowAfterTarget = GetWindow(target, 2).ToInt64(); value.DirectlyBehindTarget = value.NextWindowAfterTarget == owned.ToInt64();
+                VerifyZOrder(value, owned);
                 dc = GetDC(IntPtr.Zero); if (dc == IntPtr.Zero) throw new InvalidOperationException(Failure("GetDC desktop"));
                 int[] xs = { bounds.Left + 1, bounds.Left + bounds.Width / 2, bounds.Right - 2 }; int[] ys = { bounds.Top + 1, bounds.Top + bounds.Height / 2, bounds.Bottom - 2 };
                 for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x)
@@ -269,7 +364,7 @@ public static class DittoResizeCornerBackdrop
                 }
                 bool validPixels = pixels.Count == 8; foreach (PixelEvidence pixel in pixels) validPixels &= pixel.OutsideTarget && pixel.HitBackdrop && pixel.ExactColor;
                 bool styles = (value.Style & 0x80C40000L) == 0x80000000L && (value.ExtendedStyle & 0x08000080L) == 0x08000080L;
-                value.Passed = value.TargetIdentityMatches && value.TargetVisible && value.BackdropIdentityMatches && value.BoundsMatch && value.FullClient && value.NoChildren && value.SameTopmostBand && value.DirectlyBehindTarget && styles && validPixels;
+                value.Passed = value.TargetIdentityMatches && value.TargetVisible && value.BackdropIdentityMatches && value.BoundsMatch && value.FullClient && value.NoChildren && value.SameTopmostBand && value.BackdropReached && value.ZOrderChainStable && value.CaptureUnobstructed && value.ZOrderErrors.Length == 0 && styles && validPixels;
             }
             catch (Exception exception) { problems.Add(exception.ToString()); value.Passed = false; }
             finally
